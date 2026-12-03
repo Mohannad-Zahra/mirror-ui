@@ -84,7 +84,7 @@ Pipeline 1 is **feedforward and deterministic at inference time** (no visual sel
    - Sketch cleaning (thresholding/denoising) and resolution capping while recording `(scale_x, scale_y)`.
 2. **Stage 2A — VLM Element Detection (Parallel Branch A):**
    - `Qwen2-VL-7B-Instruct` (4-bit BitsAndBytes; optional Kaggle QLoRA fine-tuning on RICO/WebSight).
-   - Emits element `type` (from 18-type vocabulary), bounding box, and style hints (`background`, `border`, `rounded`, `shadow`), with retry + post-parse validation.
+   - Emits element `type` (from 26-type vocabulary), bounding box, and style hints (`background`, `border`, `rounded`, `shadow`), with retry + post-parse validation.
 3. **Stage 2B — Deterministic OCR (Parallel Branch B):**
    - `PaddleOCR` (`DB++` detector + `SVTR`/`CRNN` recognizer) extracting exact text strings and polygon → AABB bounding boxes.
 4. **Stage 3 — Spatial Fusion:**
@@ -99,7 +99,7 @@ Pipeline 1 is **feedforward and deterministic at inference time** (no visual sel
 ---
 
 ### 2.3 The Frozen Interface Contract (`ui_tree.json`, UIR v1.0.0)
-- **Allowed `type` vocabulary (18 types):** `container`, `card`, `button`, `input`, `image`, `icon`, `navbar`, `sidebar`, `modal`, `tab`, `checkbox`, `radio`, `switch`, `avatar`, `divider`, `badge`, `link`, `text_block`.
+- **Allowed `type` vocabulary (26 types):** `container`, `card`, `button`, `input`, `image`, `icon`, `navbar`, `sidebar`, `modal`, `tab`, `checkbox`, `radio`, `switch`, `avatar`, `divider`, `badge`, `link`, `text_block`, `section`, `header`, `footer`, `form`, `list`, `table`, `select`, `textarea`.
 - **Top-level metadata:** `schema_version` (`1.0.0`), `modality` (`screenshot` | `wireframe` | `sketch`), `image_dimensions` (`width`, `height`), `root`.
 - **Node fields:** `id`, `type`, `bounds` (`x`, `y`, `w`, `h` in original pixels), `text`, `child_text_nodes`, `style_hints`, `direction`, `gap`, `align`, `justify`, `parent_id`, `children`, `repeated_pattern` (`is_repeated`, `instance_count`, `suggested_component_name`, `variable_props`).
 
