@@ -1,0 +1,30 @@
+{
+  "spec_version": "1.0.0",
+  "description": "Shared test vectors for docs/structural_signature_spec.md. Pipelines 1 and 2 MUST both reproduce `expected`.",
+  "vectors": [
+    {"name": "leaf", "tree": ["button"], "expected": "button"},
+    {"name": "empty_container", "tree": ["container"], "expected": "container"},
+    {"name": "single_child", "tree": ["container", ["text_block"]], "expected": "container(text_block)"},
+    {"name": "Card", "tree": ["container", ["image"], ["text_block"], ["text_block"], ["button"]], "expected": "container(image,text_block,text_block,button)"},
+    {"name": "MediaItem", "tree": ["container", ["image"], ["text_block"]], "expected": "container(image,text_block)"},
+    {"name": "ListItem", "tree": ["container", ["icon"], ["text_block"], ["text_block"]], "expected": "container(icon,text_block,text_block)"},
+    {"name": "NavLink", "tree": ["container", ["icon"], ["link"]], "expected": "container(icon,link)"},
+    {"name": "FormField", "tree": ["container", ["text_block"], ["input"]], "expected": "container(text_block,input)"},
+    {"name": "nested", "tree": ["section", ["container", ["image"], ["text_block"]], ["button"]], "expected": "section(container(image,text_block),button)"},
+    {"name": "order_matters", "tree": ["container", ["button"], ["image"]], "expected": "container(button,image)"}
+  ],
+  "login_form": {
+    "source": "docs/schemas/examples/login_form/ui_tree.json",
+    "root_expected": "container(header(navbar(icon,text_block),link),section(card(form(input,input,select,container(checkbox,link),button),divider,container(button(icon),button(icon)))),footer)",
+    "node_expected": {
+      "top_header": "header(navbar(icon,text_block),link)",
+      "auth_section": "section(card(form(input,input,select,container(checkbox,link),button),divider,container(button(icon),button(icon))))",
+      "login_form": "form(input,input,select,container(checkbox,link),button)",
+      "form_options_row": "container(checkbox,link)",
+      "oauth_grid": "container(button(icon),button(icon))",
+      "oauth_google_btn": "button(icon)",
+      "oauth_github_btn": "button(icon)",
+      "page_footer": "footer"
+    }
+  }
+}
