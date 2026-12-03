@@ -1,4 +1,4 @@
-"""
+﻿"""
 Project Configuration
 Contains standard settings for Stage 1 (Preprocessing) and Stage 2A (Qwen2-VL Inference).
 """
@@ -50,3 +50,40 @@ UI_TYPE_VOCABULARY = [
     "select",
     "textarea"
 ]
+
+
+# Schema contract version (synced with docs/schemas/ui_tree.schema.json)
+SCHEMA_VERSION = "1.0.0"
+
+# --- Stage 2B: OCR -----------------------------------------------------------
+# Keep OCR regions with confidence >= this value (ISSUE-010).
+CONFIDENCE_THRESHOLD_OCR = 0.6
+
+# --- Stage 3: Spatial fusion -------------------------------------------------
+# IoU >= this value assigns an OCR region to a VLM element (spec 2.2, Stage 3).
+IOU_ASSIGNMENT_THRESHOLD = 0.5
+# An OCR region whose best IoU is below this becomes an orphaned text node.
+IOU_ORPHAN_THRESHOLD = 0.3
+# If the top-two IoUs differ by <= this margin, prefer the smaller element.
+IOU_AMBIGUITY_MARGIN = 0.05
+# OCR regions in one element with Y-centre variance below this (px) are one line.
+TEXT_SAME_LINE_Y_TOLERANCE_PX = 5
+
+# --- Stage 4: Containment ----------------------------------------------------
+# intersection / child_area >= this assigns a parent.
+# PROVISIONAL: final value comes from the RICO grid search (UQ-03 / ISSUE-016).
+CONTAINMENT_THRESHOLD = 0.8
+
+# --- Stage 5: Layout ---------------------------------------------------------
+# Gap label cut-offs in px: < 4 "none", < 12 "small", < 28 "medium", else "large".
+# PROVISIONAL: calibrated on RICO (UQ-04 / ISSUE-019).
+GAP_THRESHOLDS_PX = (4, 12, 28)
+# Coefficient-of-variation cut-off for row/column classification (ISSUE-017).
+DIRECTION_CV_THRESHOLD = 0.3
+
+# Semantic label vocabularies (synced with docs/schemas/ui_tree.schema.json)
+MODALITY_VOCABULARY = ("screenshot", "wireframe", "sketch")
+DIRECTION_VOCABULARY = ("row", "column", "grid", "none")
+GAP_VOCABULARY = ("none", "small", "medium", "large")
+ALIGN_VOCABULARY = ("start", "center", "end", "stretch")
+JUSTIFY_VOCABULARY = ("start", "center", "end", "between")

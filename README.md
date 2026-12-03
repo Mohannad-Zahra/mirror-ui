@@ -1,4 +1,4 @@
-# Mirror UI: Screenshot-to-Code Pipeline
+﻿# Mirror UI: Screenshot-to-Code Pipeline
 
 An end-to-end multi-stage pipeline converting raw UI mockups, screenshots, and hand-drawn sketches into responsive, clean React + Tailwind components.
 
@@ -42,50 +42,88 @@ Input File (PNG / JPG / PDF / Sketch Photo)
 ```text
 mirror-ui/
 ├── configs/
-│   └── config.py                           # Central configurations (resolution caps, models, vocabulary)
+│   └── config.py                           # Central constants: models, thresholds, vocabularies (synced with the UIR schema)
 ├── docs/
+│   ├── Project Vision/                     # Unified spec (source of truth) + architecture diagram
+│   ├── schemas/                            # Frozen UIR v1.0.0 JSON schema + login_form example
+│   ├── structural_signature_spec.md        # DFS structural signature spec
 │   ├── README.md                           # Documentation overview
-│   └── github_issues_backlog.md            # Approved GitHub Issues Backlog (21 Epics, 48 Issues)
+│   └── github_issues_backlog.md            # Approved GitHub Issues Backlog
 ├── notebooks/
 │   └── qwen2_vl_finetuning_kaggle.ipynb    # Kaggle notebook for QLoRA fine-tuning on UI datasets
 ├── src/
 │   ├── __init__.py
-│   ├── common/                             # Shared contracts and data types across pipelines
-│   │   ├── __init__.py
-│   │   └── types.py                        # Dataclasses: BoundingBox, StyleHints, UIElement, Stage1Result, Stage2AResult
-│   ├── vision/                             # Person 1: Computer Vision & VLM Pipeline (Stages 1 through 7)
-│   │   ├── __init__.py
-│   │   ├── stage1_preprocessing.py         # Image loading, PDF rendering, modality detection & cleaning
-│   │   ├── stage2a_vlm.py                  # Qwen2-VL inference engine, JSON parser & bounding box validator
-│   │   └── pipeline.py                     # Vision pipeline orchestrator & debug overlay generator
-│   ├── codegen/                            # Person 2: Multi-Agent Code Generation Pipeline (ADK Agents)
-│   │   └── __init__.py
+│   ├── common/                             # Shared contracts across both pipelines
+│   │   ├── types.py                        # Dataclasses: BoundingBox, StyleHints, UIElement, EnrichedUIElement, TextRegion, RepeatedPattern, UIRNode, Stage1Result, Stage2AResult
+│   │   └── structural_signature.py         # compute_signature (shared by Stage 6 and SubtreeHashTool)
+│   ├── vision/                             # Pipeline 1: CV & VLM (Stages 1-7)
+│   ├── codegen/                            # Pipeline 2: ADK multi-agent code generation
 │   ├── pipeline.py                         # Backward-compatibility alias
 │   ├── stage1_preprocessing.py             # Backward-compatibility alias
 │   ├── stage2a_vlm.py                      # Backward-compatibility alias
-│   └── types.py                            # Backward-compatibility alias
-├── tests/                                  # Test suite
-│   ├── __init__.py
-│   ├── test_types.py                       # Unit tests for data structures
-│   ├── test_stage1_preprocessing.py        # Unit tests for image preprocessing & modality detection
-│   ├── test_stage2a_vlm.py                 # Unit tests for prompt building, JSON extraction & validation
-│   └── test_imports_compatibility.py       # Verification of modular and legacy import paths
+│   └── types.py                            # Backward-compatibility alias for src.common.types
+├── tests/                                  # pytest suite (+ fixtures/ shared test vectors)
 ├── tools/                                  # Node.js toolchain for Babel, Vite, and Playwright
-│   └── README.md
+├── outputs/                                # Created at runtime (gitignored)
 ├── run_pipeline.py                         # Top-level CLI entry point
-├── requirements.txt                        # Python dependencies
-└── LICENSE                                 # License file
+├── requirements.txt                        # Runtime + training dependencies
+├── requirements-dev.txt                    # requirements.txt + pytest, pytest-cov
+└── LICENSE
 ```
 
 ---
 
 ## 3. Getting Started
 
-### Step 1: Install Dependencies
-```bash
-pip install -r requirements.txt
-```
+### Step 1: Install
 
+**Prerequisites:** 64-bit Python 3.10-3.13, git, and (recommended) an NVIDIA GPU with an up-to-date driver. The default setup below uses the GPU. A CPU-only fallback is listed after it.
+
+1. **Clone and enter the repo**
+   ```bash
+   git clone https://github.com/Mohannad-Zahra/mirror-ui.git
+   cd mirror-ui
+   ```
+2. **Create and activate a virtual environment**
+   ```powershell
+   # Windows PowerShell
+   py -m venv .venv
+   .\.venv\Scripts\Activate.ps1
+   ```
+   ```bash
+   # Linux / macOS
+   python3 -m venv .venv
+   source .venv/bin/activate
+   ```
+3. **Install PyTorch with CUDA first** (a plain `pip install torch` can give a CPU-only wheel on Windows). Pick the CUDA version that matches your driver (see https://pytorch.org/get-started/locally/):
+   ```bash
+   pip install torch torchvision --index-url https://download.pytorch.org/whl/cu124
+   ```
+4. **Install the project dependencies**
+   ```bash
+   pip install -r requirements.txt          # users
+   pip install -r requirements-dev.txt      # contributors (adds pytest, pytest-cov)
+   ```
+5. **Switch PaddleOCR to its GPU build** (Stage 2B). `requirements.txt` lists the CPU `paddlepaddle` wheel because the GPU wheel needs a different index:
+   ```bash
+   pip uninstall -y paddlepaddle
+   pip install paddlepaddle-gpu==3.3.0 -i https://www.paddlepaddle.org.cn/packages/stable/cu126/
+   ```
+6. **Verify the install**
+   ```bash
+   python -c "import torch; print('CUDA available:', torch.cuda.is_available())"
+   python -c "from src.types import UIRNode, TextRegion, EnrichedUIElement"
+   python -m pytest
+   ```
+
+**CPU-only fallback:** skip steps 3 and 5 (`pip install -r requirements.txt` installs CPU builds). Stage 2A (Qwen2-VL-7B 4-bit) needs a CUDA GPU; on CPU use `LIGHTWEIGHT_MODEL_NAME` from `configs/config.py` and expect it to be slow.
+
+**Troubleshooting**
+- *PowerShell blocks `Activate.ps1`:* run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+- *`torch.cuda.is_available()` is `False`:* a CPU wheel was installed. Re-run step 3 with `--force-reinstall`.
+- *`bitsandbytes` 4-bit errors:* it requires a CUDA GPU. Set `USE_4BIT_QUANTIZATION = False` in `configs/config.py` only if you have enough VRAM.
+- *Run code with `python -m ...` from the repo root.* Never run files inside `src/` directly: `src/types.py` would shadow Python's built-in `types` module.
+- The first run downloads the Qwen2-VL weights (several GB).
 ### Step 2: Run the Vision Pipeline
 Run via the top-level CLI:
 ```bash
