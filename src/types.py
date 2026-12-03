@@ -1,4 +1,4 @@
-"""
+﻿"""
 Backward-compatibility alias for src.common.types.
 """
 
@@ -8,6 +8,10 @@ from src.common.types import (
     UIElement,
     Stage1Result,
     Stage2AResult,
+    TextRegion,
+    EnrichedUIElement,
+    RepeatedPattern,
+    UIRNode,
 )
 
 __all__ = [
@@ -16,4 +20,8 @@ __all__ = [
     "UIElement",
     "Stage1Result",
     "Stage2AResult",
+    "TextRegion",
+    "EnrichedUIElement",
+    "RepeatedPattern",
+    "UIRNode",
 ]
