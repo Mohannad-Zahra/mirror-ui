@@ -1,0 +1,253 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1320 1000" width="1320" height="1000" font-family="Inter, Segoe UI, system-ui, -apple-system, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569"/>
+    </marker>
+    <marker id="arrow-coral" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#EA580C"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#7C3AED"/>
+    </marker>
+    <marker id="arrow-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669"/>
+    </marker>
+    <filter id="shadow" x="-4%" y="-4%" width="108%" height="108%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0F172A" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+
+  <!-- Canvas Background -->
+  <rect width="1320" height="1000" rx="16" fill="#F8FAFC"/>
+
+  <!-- Header -->
+  <rect x="24" y="20" width="1272" height="68" rx="12" fill="#0F172A"/>
+  <text x="48" y="50" fill="#F8FAFC" font-size="22" font-weight="700">Mirror-UI — Updated Architecture (v2)</text>
+  <text x="48" y="72" fill="#94A3B8" font-size="13">Raw UI Image → Frozen UIR (ui_tree.json) → Hierarchical RAG + Per-Agent Routing (3B/7B) + Dual Feedback Loops → App.jsx</text>
+  <rect x="980" y="36" width="294" height="36" rx="8" fill="#1E293B" stroke="#334155"/>
+  <text x="1127" y="59" text-anchor="middle" fill="#38BDF8" font-size="11.5" font-weight="600">--profile laptop (3B)  |  --profile benchmark (7B)</text>
+
+  <!-- PIPELINE 1 CONTAINER -->
+  <rect x="24" y="106" width="540" height="744" rx="14" fill="#EFF6FF" stroke="#BFDBFE" stroke-width="1.5"/>
+  <rect x="24" y="106" width="540" height="40" rx="14" fill="#1D4ED8"/>
+  <rect x="24" y="132" width="540" height="14" fill="#1D4ED8"/>
+  <text x="44" y="131" fill="#FFFFFF" font-size="15" font-weight="700">PIPELINE 1 — Computer Vision &amp; Spatial Parsing (Person 1)</text>
+  <text x="546" y="131" text-anchor="end" fill="#BFDBFE" font-size="11" font-weight="600">Feedforward · Deterministic</text>
+
+  <rect x="114" y="164" width="360" height="54" rx="10" fill="#FFFFFF" stroke="#3B82F6" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="294" y="187" text-anchor="middle" fill="#0F172A" font-size="13" font-weight="700">Raw Input Image</text>
+  <text x="294" y="205" text-anchor="middle" fill="#475569" font-size="11">Screenshot · Wireframe · Hand-Drawn Sketch · PDF (Page 1)</text>
+
+  <line x1="294" y1="218" x2="294" y2="244" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <rect x="64" y="248" width="460" height="58" rx="10" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="294" y="271" text-anchor="middle" fill="#1E40AF" font-size="13" font-weight="700">Stage 1: Input Preprocessing</text>
+  <text x="294" y="290" text-anchor="middle" fill="#475569" font-size="11">PDF→PNG · Modality Flag (screenshot/wireframe/sketch) · Sketch Clean · Res Cap</text>
+
+  <path d="M 294 306 L 294 322 L 164 322 L 164 342" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <path d="M 294 306 L 294 322 L 424 322 L 424 342" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <rect x="242" y="312" width="104" height="18" rx="9" fill="#DBEAFE" stroke="#93C5FD"/>
+  <text x="294" y="324" text-anchor="middle" fill="#1E40AF" font-size="10" font-weight="700">PARALLEL</text>
+
+  <rect x="44" y="346" width="240" height="94" rx="10" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="164" y="368" text-anchor="middle" fill="#1E3A8A" font-size="12.5" font-weight="700">Stage 2A: VLM Detection</text>
+  <text x="164" y="386" text-anchor="middle" fill="#2563EB" font-size="11" font-weight="600">Qwen2-VL-7B (4-bit BnB / QLoRA)</text>
+  <text x="164" y="405" text-anchor="middle" fill="#475569" font-size="10.5">Semantic UI element types,</text>
+  <text x="164" y="420" text-anchor="middle" fill="#475569" font-size="10.5">bounding boxes, style hints</text>
+  <text x="164" y="434" text-anchor="middle" fill="#1D4ED8" font-size="9.5" font-weight="600">(JSON-parse retry only — no visual loop)</text>
+
+  <rect x="304" y="346" width="240" height="94" rx="10" fill="#FFFFFF" stroke="#0284C7" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="424" y="368" text-anchor="middle" fill="#0C4A6E" font-size="12.5" font-weight="700">Stage 2B: OCR Extraction</text>
+  <text x="424" y="386" text-anchor="middle" fill="#0284C7" font-size="11" font-weight="600">PaddleOCR (DB++ + SVTR/CRNN)</text>
+  <text x="424" y="405" text-anchor="middle" fill="#475569" font-size="10.5">Exact deterministic text strings</text>
+  <text x="424" y="420" text-anchor="middle" fill="#475569" font-size="10.5">&amp; polygon → AABB coordinates</text>
+
+  <path d="M 164 440 L 164 460 L 294 460 L 294 476" fill="none" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <path d="M 424 440 L 424 460 L 294 460" fill="none" stroke="#475569" stroke-width="1.8"/>
+
+  <rect x="64" y="480" width="460" height="58" rx="10" fill="#FFFFFF" stroke="#0EA5E9" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="294" y="503" text-anchor="middle" fill="#0369A1" font-size="13" font-weight="700">Stage 3: Spatial Fusion (Bipartite IoU Matching)</text>
+  <text x="294" y="522" text-anchor="middle" fill="#475569" font-size="11">IoU ≥ 0.5 → label · Multi-OCR → child text nodes · Unmatched → orphan text</text>
+
+  <line x1="294" y1="538" x2="294" y2="564" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <rect x="44" y="568" width="500" height="166" rx="12" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.5" stroke-dasharray="6 3" filter="url(#shadow)"/>
+  <text x="294" y="590" text-anchor="middle" fill="#1E3A8A" font-size="13" font-weight="700">Stages 4–6: Deterministic Spatial / Layout Parser (Pure Python)</text>
+
+  <rect x="60" y="602" width="468" height="35" rx="7" fill="#EFF6FF" stroke="#93C5FD"/>
+  <text x="74" y="624" fill="#1E40AF" font-size="11.5" font-weight="700">Stage 4 · Containment Tree:</text>
+  <text x="242" y="624" fill="#334155" font-size="11">Area sort, containment ≥ 0.8 (RICO-calibrated), cycle resolution</text>
+
+  <rect x="60" y="645" width="468" height="35" rx="7" fill="#EFF6FF" stroke="#93C5FD"/>
+  <text x="74" y="667" fill="#1E40AF" font-size="11.5" font-weight="700">Stage 5 · Layout Annotation:</text>
+  <text x="242" y="667" fill="#334155" font-size="11">Row/Col/Grid (center std-dev), semantic Gap, Align &amp; Justify</text>
+
+  <rect x="60" y="688" width="468" height="35" rx="7" fill="#EFF6FF" stroke="#93C5FD"/>
+  <text x="74" y="710" fill="#1E40AF" font-size="11.5" font-weight="700">Stage 6 · Pattern Detection:</text>
+  <text x="242" y="710" fill="#334155" font-size="11">O(n) DFS structural signature hash → repeated_pattern flags</text>
+
+  <line x1="294" y1="734" x2="294" y2="762" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <rect x="64" y="766" width="460" height="62" rx="10" fill="#FFFFFF" stroke="#2563EB" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="294" y="790" text-anchor="middle" fill="#1E3A8A" font-size="13" font-weight="700">Stage 7: UIR Validation &amp; Serialization</text>
+  <text x="294" y="810" text-anchor="middle" fill="#475569" font-size="11">Hard/Soft Checks · Back-Scale Coords · Debug Overlay · ui_tree.json + modality</text>
+
+  <!-- FROZEN CONTRACT BRIDGE -->
+  <rect x="582" y="346" width="134" height="264" rx="14" fill="#FFF7ED" stroke="#EA580C" stroke-width="2.5" filter="url(#shadow)"/>
+  <text x="649" y="376" text-anchor="middle" fill="#C2410C" font-size="12" font-weight="800">FROZEN</text>
+  <text x="649" y="394" text-anchor="middle" fill="#C2410C" font-size="12" font-weight="800">CONTRACT</text>
+  <line x1="600" y1="406" x2="698" y2="406" stroke="#FDBA74" stroke-width="1.5"/>
+  <text x="649" y="428" text-anchor="middle" fill="#0F172A" font-size="13" font-weight="700">ui_tree.json</text>
+  <text x="649" y="446" text-anchor="middle" fill="#9A3412" font-size="10.5">(UIR v1.0.0)</text>
+  <text x="649" y="472" text-anchor="middle" fill="#475569" font-size="10">• 18 Element Types</text>
+  <text x="649" y="489" text-anchor="middle" fill="#475569" font-size="10">• Pixel Bounds</text>
+  <text x="649" y="506" text-anchor="middle" fill="#475569" font-size="10">• Exact OCR Text</text>
+  <text x="649" y="523" text-anchor="middle" fill="#475569" font-size="10">• Semantic Layout</text>
+  <text x="649" y="540" text-anchor="middle" fill="#475569" font-size="10">• Style Hints</text>
+  <text x="649" y="557" text-anchor="middle" fill="#475569" font-size="10">• Repeated Patterns</text>
+  <text x="649" y="574" text-anchor="middle" fill="#475569" font-size="10">• Input Modality</text>
+  <text x="649" y="598" text-anchor="middle" fill="#C2410C" font-size="9.5" font-weight="700">Framework-Agnostic</text>
+
+  <path d="M 524 796 L 570 796 L 570 478 L 580 478" fill="none" stroke="#EA580C" stroke-width="2.2" marker-end="url(#arrow-coral)"/>
+  <path d="M 716 478 L 728 478 L 728 190 L 750 190" fill="none" stroke="#EA580C" stroke-width="2.2" marker-end="url(#arrow-coral)"/>
+
+  <!-- PIPELINE 2 CONTAINER -->
+  <rect x="734" y="106" width="562" height="744" rx="14" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1.5"/>
+  <rect x="734" y="106" width="562" height="40" rx="14" fill="#6D28D9"/>
+  <rect x="734" y="132" width="562" height="14" fill="#6D28D9"/>
+  <text x="754" y="131" fill="#FFFFFF" font-size="15" font-weight="700">PIPELINE 2 — Google ADK Multi-Agent CodeGen (Person 2)</text>
+  <text x="1278" y="131" text-anchor="end" fill="#DDD6FE" font-size="11" font-weight="600">SequentialAgent Root</text>
+
+  <rect x="754" y="160" width="222" height="60" rx="10" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="865" y="181" text-anchor="middle" fill="#4C1D95" font-size="12" font-weight="700">1. IngestionAgent</text>
+  <text x="865" y="198" text-anchor="middle" fill="#6D28D9" font-size="10" font-weight="600">Custom (No LLM)</text>
+  <text x="865" y="212" text-anchor="middle" fill="#475569" font-size="10">Pydantic / JSON-Schema Fail-Fast</text>
+
+  <line x1="976" y1="190" x2="1004" y2="190" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <rect x="1008" y="160" width="268" height="60" rx="10" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="1142" y="181" text-anchor="middle" fill="#4C1D95" font-size="12" font-weight="700">2. ComponentizationAgent</text>
+  <text x="1142" y="198" text-anchor="middle" fill="#6D28D9" font-size="10" font-weight="600">SubtreeHashTool + NamingAgent [3B JSON]</text>
+  <text x="1142" y="212" text-anchor="middle" fill="#475569" font-size="10">Verify hashes · Extract Props · DRY .map()</text>
+
+  <line x1="1142" y1="220" x2="1142" y2="244" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <!-- Stage 3: Hierarchical RAG + Fan-Out CodeGen -->
+  <rect x="754" y="248" width="522" height="128" rx="12" fill="#FFFFFF" stroke="#7C3AED" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="770" y="270" fill="#4C1D95" font-size="12.5" font-weight="700">3. CodeGenerationPipeline (ParallelAgent Fan-Out / Fan-In)</text>
+  <rect x="1142" y="256" width="122" height="20" rx="10" fill="#EDE9FE"/>
+  <text x="1203" y="270" text-anchor="middle" fill="#6D28D9" font-size="10" font-weight="700">Per-Agent 3B / 7B</text>
+
+  <rect x="770" y="284" width="240" height="80" rx="8" fill="#FAF5FF" stroke="#C4B5FD"/>
+  <text x="890" y="302" text-anchor="middle" fill="#5B21B6" font-size="11.5" font-weight="700">Hierarchical RAGRetrievalTool</text>
+  <text x="890" y="317" text-anchor="middle" fill="#6D28D9" font-size="9.8" font-weight="600">ChromaDB + Qwen3-Embedding-0.6B (CPU)</text>
+  <text x="890" y="332" text-anchor="middle" fill="#475569" font-size="9.6">Filter: page_shell / section / component</text>
+  <text x="890" y="347" text-anchor="middle" fill="#0F766E" font-size="9.3" font-weight="600">+ M3 Hybrid CLIP Re-Rank (Screenshots Only)</text>
+
+  <line x1="1010" y1="324" x2="1032" y2="324" stroke="#7C3AED" stroke-width="1.8" marker-end="url(#arrow-purple)"/>
+
+  <rect x="1036" y="284" width="226" height="80" rx="8" fill="#FAF5FF" stroke="#C4B5FD"/>
+  <text x="1149" y="302" text-anchor="middle" fill="#5B21B6" font-size="11.5" font-weight="700">CodeGenAgent (LlmAgent)</text>
+  <text x="1149" y="318" text-anchor="middle" fill="#6D28D9" font-size="9.8" font-weight="600">3B (Leaf) / 7B AWQ (Page Shell)</text>
+  <text x="1149" y="334" text-anchor="middle" fill="#475569" font-size="9.6">Shell first → Sibling Fan-Out → Merge</text>
+  <text x="1149" y="349" text-anchor="middle" fill="#475569" font-size="9.4">Zero tool-calls · Pure JSX output</text>
+
+  <line x1="1015" y1="376" x2="1015" y2="398" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <!-- LOOP 1: ValidationLoop -->
+  <rect x="754" y="402" width="522" height="106" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="1.5" stroke-dasharray="6 3" filter="url(#shadow)"/>
+  <text x="770" y="424" fill="#92400E" font-size="12.5" font-weight="700">4. LOOP #1 — ValidationLoop (Fast Syntax / AST Gate)</text>
+  <rect x="1136" y="410" width="128" height="20" rx="10" fill="#FEF3C7"/>
+  <text x="1200" y="424" text-anchor="middle" fill="#B45309" font-size="10" font-weight="700">Milliseconds · 3B OK</text>
+
+  <rect x="770" y="438" width="234" height="56" rx="8" fill="#FFFFFF" stroke="#F59E0B"/>
+  <text x="887" y="457" text-anchor="middle" fill="#78350F" font-size="11.5" font-weight="700">JSXValidatorAgent (Custom)</text>
+  <text x="887" y="473" text-anchor="middle" fill="#475569" font-size="10">babel_validate.js (--errorRecovery)</text>
+  <text x="887" y="486" text-anchor="middle" fill="#B45309" font-size="9.5">Auto-fix trivial · Classify fatal errors</text>
+
+  <path d="M 1004 457 L 1034 457" fill="none" stroke="#D97706" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <path d="M 1038 478 L 1008 478" fill="none" stroke="#D97706" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <rect x="1038" y="438" width="224" height="56" rx="8" fill="#FFFFFF" stroke="#F59E0B"/>
+  <text x="1150" y="457" text-anchor="middle" fill="#78350F" font-size="11.5" font-weight="700">RepairAgent (LlmAgent · 3B/7B)</text>
+  <text x="1150" y="473" text-anchor="middle" fill="#475569" font-size="10">Exact Babel line/col error feedback</text>
+  <text x="1150" y="486" text-anchor="middle" fill="#B45309" font-size="9.5">Rewrites only failing file</text>
+
+  <line x1="1015" y1="508" x2="1015" y2="532" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <!-- LOOP 2: RenderCompareLoop -->
+  <rect x="754" y="536" width="522" height="206" rx="12" fill="#ECFDF5" stroke="#059669" stroke-width="1.5" stroke-dasharray="6 3" filter="url(#shadow)"/>
+  <text x="770" y="558" fill="#065F46" font-size="12.5" font-weight="700">5. LOOP #2 — RenderCompareLoop (Visual Self-Correction)</text>
+  <rect x="1116" y="544" width="148" height="20" rx="10" fill="#D1FAE5"/>
+  <text x="1190" y="558" text-anchor="middle" fill="#047857" font-size="10" font-weight="700">Max 3–5 Iter · Python Exit</text>
+
+  <rect x="770" y="574" width="234" height="64" rx="8" fill="#FFFFFF" stroke="#10B981"/>
+  <text x="887" y="593" text-anchor="middle" fill="#064E3B" font-size="11.5" font-weight="700">BrowserRenderAgent (Custom)</text>
+  <text x="887" y="609" text-anchor="middle" fill="#059669" font-size="10" font-weight="600">vite_render.mjs + playwright_shoot.mjs</text>
+  <text x="887" y="626" text-anchor="middle" fill="#475569" font-size="9.5">Headless Chromium @ exact input viewport</text>
+
+  <line x1="1004" y1="606" x2="1034" y2="606" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+
+  <rect x="1038" y="574" width="224" height="64" rx="8" fill="#FFFFFF" stroke="#10B981"/>
+  <text x="1150" y="592" text-anchor="middle" fill="#064E3B" font-size="11.5" font-weight="700">VisualComparisonAgent</text>
+  <text x="1150" y="607" text-anchor="middle" fill="#059669" font-size="9.3" font-weight="600">Laptop: CW-SSIM · Bbox/Text/Color · CLIP</text>
+  <text x="1150" y="621" text-anchor="middle" fill="#475569" font-size="9.2">Benchmark: + LPIPS + DreamSim Gate</text>
+  <text x="1150" y="633" text-anchor="middle" fill="#475569" font-size="9">Images stored in ADK Artifacts</text>
+
+  <line x1="1150" y1="638" x2="1150" y2="658" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+
+  <rect x="1038" y="662" width="224" height="64" rx="8" fill="#FFFFFF" stroke="#10B981"/>
+  <text x="1150" y="681" text-anchor="middle" fill="#064E3B" font-size="11.5" font-weight="700">CorrectionPlannerAgent [7B]</text>
+  <text x="1150" y="697" text-anchor="middle" fill="#475569" font-size="9.8">Maps failing regions → UIR node IDs</text>
+  <text x="1150" y="712" text-anchor="middle" fill="#475569" font-size="9.8">Writes targeted brief + regression notes</text>
+
+  <line x1="1038" y1="694" x2="1008" y2="694" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+
+  <rect x="770" y="662" width="234" height="64" rx="8" fill="#FFFFFF" stroke="#10B981"/>
+  <text x="887" y="681" text-anchor="middle" fill="#064E3B" font-size="11.5" font-weight="700">TargetedCorrectionAgent [7B]</text>
+  <text x="887" y="697" text-anchor="middle" fill="#059669" font-size="9.8" font-weight="600">Edits ONLY failing components</text>
+  <text x="887" y="712" text-anchor="middle" fill="#475569" font-size="9.5">+ Quick Babel syntax check before re-render</text>
+
+  <line x1="887" y1="662" x2="887" y2="642" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+
+  <line x1="1015" y1="742" x2="1015" y2="766" stroke="#475569" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <rect x="754" y="770" width="522" height="58" rx="10" fill="#0F172A" filter="url(#shadow)"/>
+  <text x="1015" y="793" text-anchor="middle" fill="#34D399" font-size="13" font-weight="700">6. OutputAssemblyAgent → Final React + Tailwind Project</text>
+  <text x="1015" y="813" text-anchor="middle" fill="#CBD5E1" font-size="11">Selects Best Composite-Score Candidate · Writes App.jsx + Components · OpenTelemetry Trace</text>
+
+  <!-- BOTTOM INFRASTRUCTURE & EVAL BAR -->
+  <rect x="24" y="868" width="626" height="108" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="42" y="892" fill="#0F172A" font-size="13" font-weight="700">Runtime Profiles &amp; Compute Tiering (No 1B–4B Fine-Tuning)</text>
+  <rect x="42" y="904" width="186" height="58" rx="8" fill="#F1F5F9" stroke="#CBD5E1"/>
+  <text x="135" y="922" text-anchor="middle" fill="#334155" font-size="10.8" font-weight="700">--profile laptop (4GB)</text>
+  <text x="135" y="938" text-anchor="middle" fill="#64748B" font-size="9.8">Ollama Qwen2.5-Coder-3B</text>
+  <text x="135" y="952" text-anchor="middle" fill="#64748B" font-size="9.3">0.6B CPU Embed + 3 Cheap Metrics</text>
+
+  <rect x="244" y="904" width="194" height="58" rx="8" fill="#EFF6FF" stroke="#93C5FD"/>
+  <text x="341" y="922" text-anchor="middle" fill="#1E40AF" font-size="10.8" font-weight="700">--profile benchmark (16GB)</text>
+  <text x="341" y="938" text-anchor="middle" fill="#3B82F6" font-size="9.8">Kaggle vLLM 7B AWQ + Qwen2-VL</text>
+  <text x="341" y="952" text-anchor="middle" fill="#475569" font-size="9.3">Full 5-Metric Stack (LPIPS/DreamSim)</text>
+
+  <rect x="454" y="904" width="180" height="58" rx="8" fill="#ECFDF5" stroke="#6EE7B7"/>
+  <text x="544" y="922" text-anchor="middle" fill="#065F46" font-size="10.8" font-weight="700">Public Demo (HF Spaces)</text>
+  <text x="544" y="938" text-anchor="middle" fill="#059669" font-size="9.8">ZeroGPU H200 + Gradio UI</text>
+  <text x="544" y="952" text-anchor="middle" fill="#475569" font-size="9.3">Interactive portfolio demo</text>
+
+  <rect x="670" y="868" width="626" height="108" rx="12" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5" filter="url(#shadow)"/>
+  <text x="688" y="892" fill="#0F172A" font-size="13" font-weight="700">Evaluation Harness &amp; Ablation Matrix</text>
+  <rect x="688" y="904" width="192" height="58" rx="8" fill="#EFF6FF" stroke="#93C5FD"/>
+  <text x="784" y="922" text-anchor="middle" fill="#1E40AF" font-size="10.8" font-weight="700">Person 1 (RICO/WebSight)</text>
+  <text x="784" y="938" text-anchor="middle" fill="#475569" font-size="9.8">Detection IoU / mAP</text>
+  <text x="784" y="952" text-anchor="middle" fill="#475569" font-size="9.8">Tree Edit Distance (Stages 4–6)</text>
+
+  <rect x="896" y="904" width="192" height="58" rx="8" fill="#F5F3FF" stroke="#C4B5FD"/>
+  <text x="992" y="922" text-anchor="middle" fill="#5B21B6" font-size="10.8" font-weight="700">Person 2 (Design2Code)</text>
+  <text x="992" y="938" text-anchor="middle" fill="#475569" font-size="9.8">3B Laptop vs. 7B Benchmark</text>
+  <text x="992" y="952" text-anchor="middle" fill="#475569" font-size="9.8">CPR · CW-SSIM · CLIP · DreamSim</text>
+
+  <rect x="1104" y="904" width="176" height="58" rx="8" fill="#FFF7ED" stroke="#FDBA74"/>
+  <text x="1192" y="922" text-anchor="middle" fill="#9A3412" font-size="10.8" font-weight="700">Observability &amp; State</text>
+  <text x="1192" y="938" text-anchor="middle" fill="#475569" font-size="9.8">OpenTelemetry ADK Events</text>
+  <text x="1192" y="952" text-anchor="middle" fill="#475569" font-size="9.8">Session State vs. Artifacts</text>
+</svg>
