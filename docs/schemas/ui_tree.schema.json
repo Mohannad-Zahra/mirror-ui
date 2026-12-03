@@ -1,0 +1,300 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mirror-ui.local/schemas/ui_tree.schema.json",
+  "title": "Mirror-UI Intermediate UI Representation (UIR) v1.0.0",
+  "description": "Frozen data contract between Pipeline 1 (CV & Spatial Parsing) and Pipeline 2 (Google ADK Multi-Agent Code Synthesis). All coordinates are in original input pixel space with top-left origin (0, 0).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "modality",
+    "image_dimensions",
+    "root"
+  ],
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "1.0.0",
+      "description": "Frozen UIR contract semantic version."
+    },
+    "modality": {
+      "type": "string",
+      "enum": ["screenshot", "wireframe", "sketch"],
+      "description": "Detected input visual modality used to gate downstream multimodal processing."
+    },
+    "image_dimensions": {
+      "$ref": "#/$defs/ImageDimensions",
+      "description": "Original input image width and height in pixels."
+    },
+    "root": {
+      "$ref": "#/$defs/UIRRootNode",
+      "description": "Root node of the UIR containment tree (parent_id must be null)."
+    }
+  },
+  "$defs": {
+    "ImageDimensions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Original image width in pixels."
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Original image height in pixels."
+        }
+      }
+    },
+    "Bounds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "w", "h"],
+      "properties": {
+        "x": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Left edge X coordinate in original pixel space (top-left origin)."
+        },
+        "y": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Top edge Y coordinate in original pixel space (top-left origin)."
+        },
+        "w": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Bounding box width in original pixels (> 0)."
+        },
+        "h": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "description": "Bounding box height in original pixels (> 0)."
+        }
+      }
+    },
+    "ChildTextNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text", "bounds"],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact OCR-extracted text string."
+        },
+        "bounds": {
+          "$ref": "#/$defs/Bounds",
+          "description": "OCR text bounding box in original pixel space."
+        },
+        "confidence": {
+          "type": ["number", "null"],
+          "minimum": 0,
+          "maximum": 1,
+          "description": "Optional OCR recognition confidence in [0, 1]."
+        }
+      }
+    },
+    "StyleHints": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["background", "border", "rounded", "shadow"],
+      "properties": {
+        "background": {
+          "type": ["string", "null"],
+          "description": "Visual background hint (e.g., hex color, gradient, or semantic surface) or null."
+        },
+        "border": {
+          "type": ["string", "null"],
+          "description": "Visual border hint (e.g., '1px solid #E5E7EB') or null."
+        },
+        "rounded": {
+          "type": ["string", "null"],
+          "description": "Corner radius hint (e.g., 'none', 'sm', 'md', 'lg', 'full') or null."
+        },
+        "shadow": {
+          "type": ["string", "null"],
+          "description": "Elevation/shadow hint (e.g., 'none', 'sm', 'md', 'lg') or null."
+        }
+      }
+    },
+    "RepeatedPattern": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "is_repeated",
+        "instance_count",
+        "suggested_component_name",
+        "variable_props"
+      ],
+      "properties": {
+        "is_repeated": {
+          "type": "boolean",
+          "const": true,
+          "description": "Always true when repeated_pattern is non-null."
+        },
+        "instance_count": {
+          "type": "integer",
+          "minimum": 2,
+          "description": "Number of structurally identical sibling instances in the repeated group."
+        },
+        "suggested_component_name": {
+          "type": ["string", "null"],
+          "description": "PascalCase component name (populated by ComponentNamingAgent or null prior to naming)."
+        },
+        "variable_props": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "List of field/prop names that vary across instances in the repeated group."
+        }
+      }
+    },
+    "UIType": {
+      "type": "string",
+      "enum": [
+        "container",
+        "card",
+        "button",
+        "input",
+        "image",
+        "icon",
+        "navbar",
+        "sidebar",
+        "modal",
+        "tab",
+        "checkbox",
+        "radio",
+        "switch",
+        "avatar",
+        "divider",
+        "badge",
+        "link",
+        "text_block",
+        "section",
+        "header",
+        "footer",
+        "form",
+        "list",
+        "table",
+        "select",
+        "textarea"
+      ],
+      "description": "Strict 26-type semantic UI element vocabulary."
+    },
+    "UIRNodeBase": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "type",
+        "bounds",
+        "text",
+        "child_text_nodes",
+        "style_hints",
+        "direction",
+        "gap",
+        "align",
+        "justify",
+        "parent_id",
+        "children",
+        "repeated_pattern"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Unique node identifier within the UIR tree."
+        },
+        "type": {
+          "$ref": "#/$defs/UIType"
+        },
+        "bounds": {
+          "$ref": "#/$defs/Bounds"
+        },
+        "text": {
+          "type": ["string", "null"],
+          "description": "Primary text content attached to this element, or null (e.g., containers, icons, images)."
+        },
+        "child_text_nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ChildTextNode"
+          },
+          "description": "Ordered list of multi-line OCR text regions matched to this container/card."
+        },
+        "style_hints": {
+          "$ref": "#/$defs/StyleHints"
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["row", "column", "grid", "none"],
+          "description": "Inferred layout flow direction of children."
+        },
+        "gap": {
+          "type": "string",
+          "enum": ["none", "small", "medium", "large"],
+          "description": "Semantic spacing label between children."
+        },
+        "align": {
+          "type": "string",
+          "enum": ["start", "center", "end", "stretch"],
+          "description": "Cross-axis alignment of children."
+        },
+        "justify": {
+          "type": "string",
+          "enum": ["start", "center", "end", "between"],
+          "description": "Main-axis distribution of children."
+        },
+        "parent_id": {
+          "type": ["string", "null"],
+          "description": "ID of the parent node, or null for the root node."
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UIRChildNode"
+          },
+          "description": "Ordered list of child UIR nodes contained within this node."
+        },
+        "repeated_pattern": {
+          "oneOf": [
+            { "$ref": "#/$defs/RepeatedPattern" },
+            { "type": "null" }
+          ],
+          "description": "Repeated subtree metadata if this node belongs to a repeated sibling group; otherwise null."
+        }
+      }
+    },
+    "UIRRootNode": {
+      "allOf": [
+        { "$ref": "#/$defs/UIRNodeBase" },
+        {
+          "properties": {
+            "parent_id": {
+              "type": "null"
+            }
+          }
+        }
+      ]
+    },
+    "UIRChildNode": {
+      "allOf": [
+        { "$ref": "#/$defs/UIRNodeBase" },
+        {
+          "properties": {
+            "parent_id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    }
+  }
+}

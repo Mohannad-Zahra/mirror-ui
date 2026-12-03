@@ -1,0 +1,499 @@
+{
+  "schema_version": "1.0.0",
+  "modality": "screenshot",
+  "image_dimensions": {
+    "width": 1440,
+    "height": 900
+  },
+  "root": {
+    "id": "root_page",
+    "type": "container",
+    "bounds": { "x": 0, "y": 0, "w": 1440, "h": 900 },
+    "text": null,
+    "child_text_nodes": [],
+    "style_hints": {
+      "background": "#F9FAFB",
+      "border": null,
+      "rounded": "none",
+      "shadow": "none"
+    },
+    "direction": "column",
+    "gap": "none",
+    "align": "stretch",
+    "justify": "between",
+    "parent_id": null,
+    "repeated_pattern": null,
+    "children": [
+      {
+        "id": "top_header",
+        "type": "header",
+        "bounds": { "x": 0, "y": 0, "w": 1440, "h": 64 },
+        "text": null,
+        "child_text_nodes": [],
+        "style_hints": {
+          "background": "#FFFFFF",
+          "border": "1px solid #E5E7EB",
+          "rounded": "none",
+          "shadow": "sm"
+        },
+        "direction": "row",
+        "gap": "medium",
+        "align": "center",
+        "justify": "between",
+        "parent_id": "root_page",
+        "repeated_pattern": null,
+        "children": [
+          {
+            "id": "brand_nav",
+            "type": "navbar",
+            "bounds": { "x": 32, "y": 12, "w": 240, "h": 40 },
+            "text": null,
+            "child_text_nodes": [],
+            "style_hints": {
+              "background": null,
+              "border": null,
+              "rounded": null,
+              "shadow": null
+            },
+            "direction": "row",
+            "gap": "small",
+            "align": "center",
+            "justify": "start",
+            "parent_id": "top_header",
+            "repeated_pattern": null,
+            "children": [
+              {
+                "id": "brand_logo",
+                "type": "icon",
+                "bounds": { "x": 32, "y": 16, "w": 32, "h": 32 },
+                "text": null,
+                "child_text_nodes": [],
+                "style_hints": {
+                  "background": "#2563EB",
+                  "border": null,
+                  "rounded": "md",
+                  "shadow": null
+                },
+                "direction": "none",
+                "gap": "none",
+                "align": "center",
+                "justify": "center",
+                "parent_id": "brand_nav",
+                "repeated_pattern": null,
+                "children": []
+              },
+              {
+                "id": "brand_title",
+                "type": "text_block",
+                "bounds": { "x": 76, "y": 20, "w": 120, "h": 24 },
+                "text": "MirrorUI",
+                "child_text_nodes": [],
+                "style_hints": {
+                  "background": null,
+                  "border": null,
+                  "rounded": null,
+                  "shadow": null
+                },
+                "direction": "none",
+                "gap": "none",
+                "align": "start",
+                "justify": "start",
+                "parent_id": "brand_nav",
+                "repeated_pattern": null,
+                "children": []
+              }
+            ]
+          },
+          {
+            "id": "signup_link",
+            "type": "link",
+            "bounds": { "x": 1280, "y": 20, "w": 128, "h": 24 },
+            "text": "Create account",
+            "child_text_nodes": [],
+            "style_hints": {
+              "background": null,
+              "border": null,
+              "rounded": null,
+              "shadow": null
+            },
+            "direction": "none",
+            "gap": "none",
+            "align": "center",
+            "justify": "end",
+            "parent_id": "top_header",
+            "repeated_pattern": null,
+            "children": []
+          }
+        ]
+      },
+      {
+        "id": "auth_section",
+        "type": "section",
+        "bounds": { "x": 0, "y": 64, "w": 1440, "h": 772 },
+        "text": null,
+        "child_text_nodes": [],
+        "style_hints": {
+          "background": null,
+          "border": null,
+          "rounded": null,
+          "shadow": null
+        },
+        "direction": "column",
+        "gap": "large",
+        "align": "center",
+        "justify": "center",
+        "parent_id": "root_page",
+        "repeated_pattern": null,
+        "children": [
+          {
+            "id": "login_card",
+            "type": "card",
+            "bounds": { "x": 500, "y": 140, "w": 440, "h": 620 },
+            "text": null,
+            "child_text_nodes": [
+              {
+                "text": "Welcome back",
+                "bounds": { "x": 532, "y": 172, "w": 200, "h": 32 },
+                "confidence": 0.99
+              },
+              {
+                "text": "Sign in to continue to your workspace",
+                "bounds": { "x": 532, "y": 212, "w": 320, "h": 20 },
+                "confidence": 0.97
+              }
+            ],
+            "style_hints": {
+              "background": "#FFFFFF",
+              "border": "1px solid #E5E7EB",
+              "rounded": "lg",
+              "shadow": "md"
+            },
+            "direction": "column",
+            "gap": "medium",
+            "align": "stretch",
+            "justify": "start",
+            "parent_id": "auth_section",
+            "repeated_pattern": null,
+            "children": [
+              {
+                "id": "login_form",
+                "type": "form",
+                "bounds": { "x": 532, "y": 252, "w": 376, "h": 310 },
+                "text": null,
+                "child_text_nodes": [],
+                "style_hints": {
+                  "background": null,
+                  "border": null,
+                  "rounded": null,
+                  "shadow": null
+                },
+                "direction": "column",
+                "gap": "medium",
+                "align": "stretch",
+                "justify": "start",
+                "parent_id": "login_card",
+                "repeated_pattern": null,
+                "children": [
+                  {
+                    "id": "email_input",
+                    "type": "input",
+                    "bounds": { "x": 532, "y": 252, "w": 376, "h": 44 },
+                    "text": "you@example.com",
+                    "child_text_nodes": [],
+                    "style_hints": {
+                      "background": "#FFFFFF",
+                      "border": "1px solid #D1D5DB",
+                      "rounded": "md",
+                      "shadow": "none"
+                    },
+                    "direction": "none",
+                    "gap": "none",
+                    "align": "center",
+                    "justify": "start",
+                    "parent_id": "login_form",
+                    "repeated_pattern": null,
+                    "children": []
+                  },
+                  {
+                    "id": "password_input",
+                    "type": "input",
+                    "bounds": { "x": 532, "y": 312, "w": 376, "h": 44 },
+                    "text": "••••••••",
+                    "child_text_nodes": [],
+                    "style_hints": {
+                      "background": "#FFFFFF",
+                      "border": "1px solid #D1D5DB",
+                      "rounded": "md",
+                      "shadow": "none"
+                    },
+                    "direction": "none",
+                    "gap": "none",
+                    "align": "center",
+                    "justify": "start",
+                    "parent_id": "login_form",
+                    "repeated_pattern": null,
+                    "children": []
+                  },
+                  {
+                    "id": "region_select",
+                    "type": "select",
+                    "bounds": { "x": 532, "y": 372, "w": 376, "h": 44 },
+                    "text": "US-East (Default)",
+                    "child_text_nodes": [],
+                    "style_hints": {
+                      "background": "#FFFFFF",
+                      "border": "1px solid #D1D5DB",
+                      "rounded": "md",
+                      "shadow": "none"
+                    },
+                    "direction": "none",
+                    "gap": "none",
+                    "align": "center",
+                    "justify": "between",
+                    "parent_id": "login_form",
+                    "repeated_pattern": null,
+                    "children": []
+                  },
+                  {
+                    "id": "form_options_row",
+                    "type": "container",
+                    "bounds": { "x": 532, "y": 432, "w": 376, "h": 24 },
+                    "text": null,
+                    "child_text_nodes": [],
+                    "style_hints": {
+                      "background": null,
+                      "border": null,
+                      "rounded": null,
+                      "shadow": null
+                    },
+                    "direction": "row",
+                    "gap": "small",
+                    "align": "center",
+                    "justify": "between",
+                    "parent_id": "login_form",
+                    "repeated_pattern": null,
+                    "children": [
+                      {
+                        "id": "remember_checkbox",
+                        "type": "checkbox",
+                        "bounds": { "x": 532, "y": 434, "w": 130, "h": 20 },
+                        "text": "Remember me",
+                        "child_text_nodes": [],
+                        "style_hints": {
+                          "background": "#FFFFFF",
+                          "border": "1px solid #9CA3AF",
+                          "rounded": "sm",
+                          "shadow": null
+                        },
+                        "direction": "row",
+                        "gap": "small",
+                        "align": "center",
+                        "justify": "start",
+                        "parent_id": "form_options_row",
+                        "repeated_pattern": null,
+                        "children": []
+                      },
+                      {
+                        "id": "forgot_password_link",
+                        "type": "link",
+                        "bounds": { "x": 790, "y": 434, "w": 118, "h": 20 },
+                        "text": "Forgot password?",
+                        "child_text_nodes": [],
+                        "style_hints": {
+                          "background": null,
+                          "border": null,
+                          "rounded": null,
+                          "shadow": null
+                        },
+                        "direction": "none",
+                        "gap": "none",
+                        "align": "center",
+                        "justify": "end",
+                        "parent_id": "form_options_row",
+                        "repeated_pattern": null,
+                        "children": []
+                      }
+                    ]
+                  },
+                  {
+                    "id": "submit_button",
+                    "type": "button",
+                    "bounds": { "x": 532, "y": 476, "w": 376, "h": 46 },
+                    "text": "Sign In",
+                    "child_text_nodes": [],
+                    "style_hints": {
+                      "background": "#2563EB",
+                      "border": null,
+                      "rounded": "md",
+                      "shadow": "sm"
+                    },
+                    "direction": "row",
+                    "gap": "small",
+                    "align": "center",
+                    "justify": "center",
+                    "parent_id": "login_form",
+                    "repeated_pattern": null,
+                    "children": []
+                  }
+                ]
+              },
+              {
+                "id": "oauth_divider",
+                "type": "divider",
+                "bounds": { "x": 532, "y": 582, "w": 376, "h": 20 },
+                "text": "or continue with",
+                "child_text_nodes": [],
+                "style_hints": {
+                  "background": null,
+                  "border": "1px solid #E5E7EB",
+                  "rounded": null,
+                  "shadow": null
+                },
+                "direction": "row",
+                "gap": "small",
+                "align": "center",
+                "justify": "center",
+                "parent_id": "login_card",
+                "repeated_pattern": null,
+                "children": []
+              },
+              {
+                "id": "oauth_grid",
+                "type": "container",
+                "bounds": { "x": 532, "y": 620, "w": 376, "h": 44 },
+                "text": null,
+                "child_text_nodes": [],
+                "style_hints": {
+                  "background": null,
+                  "border": null,
+                  "rounded": null,
+                  "shadow": null
+                },
+                "direction": "grid",
+                "gap": "medium",
+                "align": "stretch",
+                "justify": "between",
+                "parent_id": "login_card",
+                "repeated_pattern": null,
+                "children": [
+                  {
+                    "id": "oauth_google_btn",
+                    "type": "button",
+                    "bounds": { "x": 532, "y": 620, "w": 180, "h": 44 },
+                    "text": "Google",
+                    "child_text_nodes": [],
+                    "style_hints": {
+                      "background": "#FFFFFF",
+                      "border": "1px solid #D1D5DB",
+                      "rounded": "md",
+                      "shadow": "none"
+                    },
+                    "direction": "row",
+                    "gap": "small",
+                    "align": "center",
+                    "justify": "center",
+                    "parent_id": "oauth_grid",
+                    "repeated_pattern": {
+                      "is_repeated": true,
+                      "instance_count": 2,
+                      "suggested_component_name": "SocialAuthButton",
+                      "variable_props": ["text", "icon"]
+                    },
+                    "children": [
+                      {
+                        "id": "google_icon",
+                        "type": "icon",
+                        "bounds": { "x": 560, "y": 632, "w": 20, "h": 20 },
+                        "text": null,
+                        "child_text_nodes": [],
+                        "style_hints": {
+                          "background": null,
+                          "border": null,
+                          "rounded": null,
+                          "shadow": null
+                        },
+                        "direction": "none",
+                        "gap": "none",
+                        "align": "center",
+                        "justify": "center",
+                        "parent_id": "oauth_google_btn",
+                        "repeated_pattern": null,
+                        "children": []
+                      }
+                    ]
+                  },
+                  {
+                    "id": "oauth_github_btn",
+                    "type": "button",
+                    "bounds": { "x": 728, "y": 620, "w": 180, "h": 44 },
+                    "text": "GitHub",
+                    "child_text_nodes": [],
+                    "style_hints": {
+                      "background": "#FFFFFF",
+                      "border": "1px solid #D1D5DB",
+                      "rounded": "md",
+                      "shadow": "none"
+                    },
+                    "direction": "row",
+                    "gap": "small",
+                    "align": "center",
+                    "justify": "center",
+                    "parent_id": "oauth_grid",
+                    "repeated_pattern": {
+                      "is_repeated": true,
+                      "instance_count": 2,
+                      "suggested_component_name": "SocialAuthButton",
+                      "variable_props": ["text", "icon"]
+                    },
+                    "children": [
+                      {
+                        "id": "github_icon",
+                        "type": "icon",
+                        "bounds": { "x": 756, "y": 632, "w": 20, "h": 20 },
+                        "text": null,
+                        "child_text_nodes": [],
+                        "style_hints": {
+                          "background": null,
+                          "border": null,
+                          "rounded": null,
+                          "shadow": null
+                        },
+                        "direction": "none",
+                        "gap": "none",
+                        "align": "center",
+                        "justify": "center",
+                        "parent_id": "oauth_github_btn",
+                        "repeated_pattern": null,
+                        "children": []
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "id": "page_footer",
+        "type": "footer",
+        "bounds": { "x": 0, "y": 836, "w": 1440, "h": 64 },
+        "text": "© 2026 MirrorUI. All rights reserved.",
+        "child_text_nodes": [],
+        "style_hints": {
+          "background": "#FFFFFF",
+          "border": "1px solid #E5E7EB",
+          "rounded": "none",
+          "shadow": "none"
+        },
+        "direction": "row",
+        "gap": "medium",
+        "align": "center",
+        "justify": "center",
+        "parent_id": "root_page",
+        "repeated_pattern": null,
+        "children": []
+      }
+    ]
+  }
+}

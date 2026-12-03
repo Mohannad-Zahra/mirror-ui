@@ -21,7 +21,7 @@ USE_4BIT_QUANTIZATION = True
 # Maximum number of retries if the VLM returns invalid JSON
 MAX_PARSE_RETRIES = 2
 
-# Strict UI Element Type Vocabulary
+# Strict UI Element Type Vocabulary (26 types, synced with docs/schemas/ui_tree.schema.json)
 UI_TYPE_VOCABULARY = [
     "container",
     "card",
@@ -40,5 +40,13 @@ UI_TYPE_VOCABULARY = [
     "divider",
     "badge",
     "link",
-    "text_block"
+    "text_block",
+    "section",
+    "header",
+    "footer",
+    "form",
+    "list",
+    "table",
+    "select",
+    "textarea"
 ]

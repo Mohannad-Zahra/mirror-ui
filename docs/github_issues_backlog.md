@@ -135,7 +135,7 @@ This project builds an end-to-end system that takes a raw UI image (screenshot, 
 **Responsibility:** Define, write, and commit the full UIR JSON schema including every field, every allowed type label, every allowed semantic label, and the coordinate convention.
 
 **Scope:**
-- Define the complete set of allowed `type` values: `container`, `card`, `button`, `input`, `image`, `icon`, `navbar`, `sidebar`, `modal`, `tab`, `checkbox`, `radio`, `switch`, `avatar`, `divider`, `badge`, `link`, `text_block`.
+- Define the complete set of allowed `type` values (26 types): `container`, `card`, `button`, `input`, `image`, `icon`, `navbar`, `sidebar`, `modal`, `tab`, `checkbox`, `radio`, `switch`, `avatar`, `divider`, `badge`, `link`, `text_block`, `section`, `header`, `footer`, `form`, `list`, `table`, `select`, `textarea`.
 - Define every node field: `id`, `type`, `bounds` (`x`, `y`, `w`, `h` in original pixel space), `text`, `child_text_nodes`, `style_hints` (`background`, `border`, `rounded`, `shadow`), `direction`, `gap`, `align`, `justify`, `parent_id`, `children`, `repeated_pattern` (`is_repeated`, `instance_count`, `suggested_component_name`, `variable_props`).
 - Define allowed semantic labels: `direction` ∈ {`row`, `column`, `grid`, `none`}; `gap` ∈ {`none`, `small`, `medium`, `large`}; `align` ∈ {`start`, `center`, `end`, `stretch`}; `justify` ∈ {`start`, `center`, `end`, `between`}.
 - Specify coordinate convention: original pixel space (not normalized), top-left origin.
