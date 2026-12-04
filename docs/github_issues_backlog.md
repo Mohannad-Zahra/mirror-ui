@@ -193,7 +193,7 @@ This project builds an end-to-end system that takes a raw UI image (screenshot, 
 
 **Scope:**
 - Confirm and finalize the directory structure: `configs/`, `src/`, `notebooks/`, `tests/`, `outputs/`, `docs/`, `tools/` (for Node scripts).
-- Update `src/types.py` dataclasses to include every field in the frozen UIR schema: add `text`, `child_text_nodes`, `direction`, `gap`, `align`, `justify`, `parent_id`, `children`, `repeated_pattern` fields to `UIElement`. Add `EnrichedUIElement`, `TextRegion`, and `UIRNode` classes.
+- Update `src/common/types.py` (re-exported via `src/types.py`) dataclasses to align with the frozen UIR schema: keep `UIElement` as the Stage 2A VLM output and add `TextRegion`, `EnrichedUIElement`, `RepeatedPattern`, and `UIRNode` (carrying all 13 schema fields).
 - Update `configs/config.py` with all configuration constants: vocabulary, resolution caps, IoU thresholds, containment threshold, gap label thresholds, max retries.
 - Ensure `requirements.txt` covers all Person 1 dependencies.
 - Write a `README.md` installation section with step-by-step setup (virtual environment, `pip install -r requirements.txt`).
@@ -408,10 +408,10 @@ This project builds an end-to-end system that takes a raw UI image (screenshot, 
 **Responsibility:** Implement `extract_text_regions()` including PaddleOCR initialization, raw output parsing, polygon-to-AABB conversion, and confidence filtering.
 
 **Scope:**
-- PaddleOCR initialization (English model, angle classification on).
-- Raw output parsing: iterate over `result[0]`, each item is `[[polygon_4pts], [text, confidence]]`.
+- PaddleOCR initialization for **PaddleOCR 3.x** (`paddleocr>=3.0`, `paddlepaddle>=3.3`): `PaddleOCR(lang="en", use_textline_orientation=True, use_doc_orientation_classify=False, use_doc_unwarping=False)`.
+- Raw output parsing (3.x): call `ocr.predict(image_path)` and zip `rec_texts`, `rec_scores`, and `rec_polys` (4-point polygons).
 - Polygon to AABB: `x = min(pts[:, 0])`, `y = min(pts[:, 1])`, `w = max(pts[:, 0]) - x`, `h = max(pts[:, 1]) - y`.
-- Confidence threshold: discard regions with `confidence < 0.6`.
+- Confidence threshold: discard regions with `confidence < CONFIDENCE_THRESHOLD_OCR` (`0.6` in `configs/config.py`).
 - Do not normalize or modify text content — exact string preservation.
 - Return `List[TextRegion]` where `TextRegion` has `text: str`, `confidence: float`, `bounds: BoundingBox`.
 
@@ -419,6 +419,8 @@ This project builds an end-to-end system that takes a raw UI image (screenshot, 
 - [ ] Given a test PNG with two clearly rendered text strings, both are returned as `TextRegion` objects with exact text matches.
 - [ ] A `TextRegion` with mocked `confidence=0.55` is excluded from results.
 - [ ] A `TextRegion` with mocked `confidence=0.6` is included.
+- [ ] Parsing is unit-tested with a mocked PaddleOCR 3.x result dict (`rec_texts`, `rec_scores`, `rec_polys`), including the empty-result case.
+- [ ] `python -c "import cv2; print(cv2.__version__)"` succeeds after `pip install -r requirements.txt` (resolve any `opencv-python` vs. `opencv-contrib-python` conflict if `cv2` misbehaves).
 - [ ] The AABB conversion for a rotated polygon correctly returns the min/max envelope.
 - [ ] Text content is not uppercased, lowercased, corrected, or modified in any way.
 
@@ -467,11 +469,12 @@ This project builds an end-to-end system that takes a raw UI image (screenshot, 
 **Responsibility:** Implement the pairwise IoU matrix and the four assignment rules.
 
 **Scope:**
+- Read thresholds from `configs/config.py` (`IOU_ASSIGNMENT_THRESHOLD`, `IOU_ORPHAN_THRESHOLD`, `IOU_AMBIGUITY_MARGIN`, `TEXT_SAME_LINE_Y_TOLERANCE_PX`).
 - Pairwise IoU calculation between all VLM elements and all OCR text regions (n×m matrix).
-- Rule 1: Single match (IoU > 0.5 with exactly one element) → assign as `text` field.
+- Rule 1: Single match (IoU ≥ 0.5 with exactly one element) → assign as `text` field.
 - Rule 2: Multiple OCR regions matched to one element → if Y center variance < 5px: concatenate left-to-right; otherwise: create `child_text_nodes` ordered by Y then X.
-- Rule 3: Ambiguous match (IoU > 0.5 with two or more elements) → assign to highest IoU element; if top two within 0.05, assign to smaller element (by area).
-- Rule 4: No match (no IoU > 0.3) → OCR region becomes orphaned text node with `type: "text"`.
+- Rule 3: Ambiguous match (IoU ≥ 0.5 with two or more elements) → assign to highest IoU element; if top two within 0.05, assign to smaller element (by area).
+- Rule 4: No match (no IoU > 0.3) → OCR region becomes orphaned text node with `type: "text_block"`.
 
 **Acceptance Criteria:**
 - [ ] A button VLM element that fully contains one OCR region (IoU ≈ 0.9) has its `text` set to the OCR region's string.
@@ -625,14 +628,15 @@ This project builds an end-to-end system that takes a raw UI image (screenshot, 
 **Responsibility:** Implement gap estimation, alignment classification, and justify classification.
 
 **Scope:**
-- **Gap:** Sort children by primary axis. Measure trailing-to-leading edge distance for each consecutive pair. Average all gaps. Map: 0–4px → `"none"`, 4–12px → `"small"`, 12–28px → `"medium"`, 28+px → `"large"` (pending UQ-04 calibration).
+- **Gap:** Sort children by primary axis. Measure trailing-to-leading edge distance for each consecutive pair. Average all gaps. Map using `GAP_THRESHOLDS_PX` in `configs/config.py`: 0–4px → `"none"`, 4–12px → `"small"`, 12–28px → `"medium"`, 28+px → `"large"` (pending UQ-04 calibration).
 - **Align (cross-axis):** Compute variance of top edges, center coordinates, bottom edges. Assign lowest-variance axis: top → `"start"`, center → `"center"`, bottom → `"end"`. Neither low → `"stretch"`.
 - **Justify (main-axis):** Measure std dev of gaps. Equal gaps → `"between"`. Clustered at start → `"start"`. Clustered at end → `"end"`. Centered → `"center"`.
 - Full DFS pass integrating all four layout properties.
 
 **Acceptance Criteria:**
 - [ ] Five buttons with 6px gaps → `gap = "small"`.
-- [ ] Five buttons with 24px gaps → `gap = "large"`.
+- [ ] Five buttons with 24px gaps → `gap = "medium"`.
+- [ ] Five buttons with 32px gaps → `gap = "large"`.
 - [ ] Three buttons with identical top edges → `align = "start"`.
 - [ ] Three buttons with identical centers → `align = "center"`.
 - [ ] Three buttons equally spaced between start and end → `justify = "between"`.
