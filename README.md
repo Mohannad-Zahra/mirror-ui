@@ -149,6 +149,14 @@ Generated outputs appear in `outputs/`:
 2. `outputs/<name>_stage2a_output.json` — JSON with the Stage 1 result, the Stage 2A UI elements and the Stage 2B OCR text regions.
 3. `outputs/<name>_debug_overlay.png` — Visual debug image with colored bounding boxes and labels drawn over the UI.
 
+**Remote Stage 2A (optional, no local GPU)**
+Stage 2A can send the image and prompt to a hosted Gradio Space that runs Qwen2-VL instead of loading the model locally. It is off by default; local transformers inference is unchanged.
+1. `pip install gradio_client`
+2. In `configs/config.py` set `STAGE2A_REMOTE_ENABLED = True` and point `STAGE2A_REMOTE_SPACE` / `STAGE2A_REMOTE_API_NAME` at a Space whose API takes an image and a prompt. The defaults target a public Qwen2-VL-7B Space, which is fine for testing; use your own Space for private images.
+3. Optionally set `STAGE2A_REMOTE_HF_TOKEN` in the environment to raise the Space's daily GPU quota.
+
+Everything after the model call (JSON extraction, retries, bounding-box validation, Stage 2B, outputs) is identical in both modes.
+
 ---
 
 ## 4. Running Tests
