@@ -28,11 +28,20 @@ Input File (PNG / JPG / PDF / Sketch Photo)
                    ├─ Model: Qwen2-VL-7B-Instruct (4-bit quantized)
                    ├─ 4-part strict prompt + agreed UI vocabulary
                    ├─ Structured JSON extraction with retry loop (max 2 retries)
-                   └─ Post-parse bounding box boundary validation
+                   ├─ Post-parse bounding box boundary validation
+                   │
+                   │   ┌─ Stage 2B — OCR Text Extraction (`src/vision/stage2b_ocr.py`)
+                   ├───┤     ├─ Engine: PaddleOCR 3.x (`enable_mkldnn=False` on CPU)
+                   │   │     ├─ Polygon → axis-aligned bbox per text line
+                   │   │     └─ Confidence threshold filtering (0.55)
+                   │   └─ Runs in parallel with Stage 2A on the same normalized image
                    │
                    ▼
-  Stage 2A Output (`outputs/<filename>_stage2a_output.json`)
-     [Ready for Stage 3 Spatial Fusion with OCR]
+  Stage 2 Output (`outputs/<filename>_stage2a_output.json`)
+     ├─ `stage1_preprocessing`      — modality, sizes, resize ratio
+     ├─ `stage2a_vlm_elements`      — VLM UI elements
+     └─ `stage2b_ocr_text_regions`  — OCR text regions (status, count, regions)
+     [Ready for Stage 3 Spatial Fusion]
 ```
 
 ---
@@ -61,6 +70,7 @@ mirror-ui/
 │   ├── pipeline.py                         # Backward-compatibility alias
 │   ├── stage1_preprocessing.py             # Backward-compatibility alias
 │   ├── stage2a_vlm.py                      # Backward-compatibility alias
+│   ├── stage2b_ocr.py                      # Backward-compatibility alias
 │   └── types.py                            # Backward-compatibility alias for src.common.types
 ├── tests/                                  # pytest suite (+ fixtures/ shared test vectors)
 ├── tools/                                  # Node.js toolchain for Babel, Vite, and Playwright
@@ -136,7 +146,7 @@ python -m src.vision.pipeline path/to/your/mockup.png
 
 Generated outputs appear in `outputs/`:
 1. `outputs/normalized/<name>_normalized.png` — Capped to $\le 1280\text{px}$ with cleaning applied if sketch.
-2. `outputs/<name>_stage2a_output.json` — Enriched JSON containing detected UI elements and bounding boxes.
+2. `outputs/<name>_stage2a_output.json` — JSON with the Stage 1 result, the Stage 2A UI elements and the Stage 2B OCR text regions.
 3. `outputs/<name>_debug_overlay.png` — Visual debug image with colored bounding boxes and labels drawn over the UI.
 
 ---
@@ -160,9 +170,8 @@ A dedicated Jupyter notebook is provided in `notebooks/qwen2_vl_finetuning_kaggl
 
 ---
 
-## 6. Downstream Roadmap (Stages 2B through 7 & Codegen)
+## 6. Downstream Roadmap (Stages 3 through 7 & Codegen)
 
-- **Stage 2B (OCR)**: Runs PaddleOCR on `normalized_image_path`.
 - **Stage 3 (Spatial Fusion)**: Pairs VLM bounding boxes with OCR text regions via IoU bipartite matching.
 - **Stage 4 (Containment)**: Builds parent-child hierarchy tree.
 - **Stage 5 (Layout)**: Infers flex direction, semantic gap sizes, and alignment.
