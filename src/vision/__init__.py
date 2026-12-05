@@ -9,6 +9,7 @@ from src.vision.stage1_preprocessing import (
     resize_image_capped,
     preprocess_image,
 )
+from src.vision.remote_vlm import RemoteQwen2VLInference
 from src.vision.stage2a_vlm import (
     build_system_prompt,
     extract_json_from_text,
@@ -37,6 +38,7 @@ __all__ = [
     "extract_json_from_text",
     "validate_and_filter_elements",
     "Qwen2VLInference",
+    "RemoteQwen2VLInference",
     "infer_elements",
     "extract_text_regions",
     "parse_paddle_result",
