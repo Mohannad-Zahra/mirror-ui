@@ -87,3 +87,13 @@ DIRECTION_VOCABULARY = ("row", "column", "grid", "none")
 GAP_VOCABULARY = ("none", "small", "medium", "large")
 ALIGN_VOCABULARY = ("start", "center", "end", "stretch")
 JUSTIFY_VOCABULARY = ("start", "center", "end", "between")
+
+# --- Stage 2A: remote inference (optional) -----------------------------------
+# Off by default: Stage 2A loads Qwen2-VL locally with transformers.
+# When True, Stage 2A sends the image and prompt to a hosted Gradio Space
+# (for example a free Hugging Face ZeroGPU Space) instead of loading the model.
+STAGE2A_REMOTE_ENABLED = False
+STAGE2A_REMOTE_SPACE = "GanymedeNil/Qwen2-VL-7B"
+STAGE2A_REMOTE_API_NAME = "/run_example"
+STAGE2A_REMOTE_IMAGE_PARAM = "image"
+STAGE2A_REMOTE_TEXT_PARAM = "text_input"

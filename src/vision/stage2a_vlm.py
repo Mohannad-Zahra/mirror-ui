@@ -20,8 +20,10 @@ from configs.config import (
     DEFAULT_MODEL_NAME,
     USE_4BIT_QUANTIZATION,
     MAX_PARSE_RETRIES,
+    STAGE2A_REMOTE_ENABLED,
     UI_TYPE_VOCABULARY
 )
+from src.vision.remote_vlm import RemoteQwen2VLInference
 
 
 def build_system_prompt(image_width: int, image_height: int) -> str:
@@ -197,14 +199,20 @@ class Qwen2VLInference:
         self,
         model_name: str = DEFAULT_MODEL_NAME,
         use_4bit: bool = USE_4BIT_QUANTIZATION,
-        device: Optional[str] = None
+        device: Optional[str] = None,
+        use_remote: Optional[bool] = None
     ):
         self.model_name = model_name
         self.use_4bit = use_4bit
+        self.use_remote = STAGE2A_REMOTE_ENABLED if use_remote is None else use_remote
         self.model = None
         self.processor = None
+        self.remote_engine = None
 
-        if device:
+        if self.use_remote:
+            # No local model, no torch needed: the Space holds the weights.
+            self.device = device or "remote"
+        elif device:
             self.device = device
         else:
             import torch
@@ -213,7 +221,14 @@ class Qwen2VLInference:
     def load_model(self):
         """
         Loads the Qwen2-VL model and processor into memory.
+        In remote mode this only prepares the Space client.
         """
+        if self.use_remote:
+            if self.remote_engine is None:
+                self.remote_engine = RemoteQwen2VLInference()
+                print(f"[Stage 2A] Remote inference via Space: '{self.remote_engine.space_id}'")
+            return
+
         if self.model is not None:
             return
 
@@ -254,7 +269,13 @@ class Qwen2VLInference:
     def generate_response(self, pil_image: Image.Image, prompt_text: str) -> str:
         """
         Runs forward inference through the Qwen2-VL model.
+        In remote mode the image and prompt go to the hosted Space instead.
         """
+        if self.use_remote:
+            if self.remote_engine is None:
+                self.load_model()
+            return self.remote_engine.generate_response(pil_image, prompt_text)
+
         from qwen_vl_utils import process_vision_info
 
         messages = [
