@@ -22,6 +22,12 @@ except ImportError:
 
 from src.common.types import Stage1Result
 
+# Wireframe detection thresholds (ISSUE-005)
+WIREFRAME_MAX_COLOR_DIFF = 3.0       # mean channel difference: below this is grayscale
+WIREFRAME_MIN_DRAWN_RATIO = 0.002    # share of pixels that are not background
+WIREFRAME_TOP_LEVELS = 8             # how many gray levels count as "dominant"
+WIREFRAME_MIN_TOP_LEVELS_SHARE = 0.90
+
 
 def load_pdf_as_image(pdf_path: str, dpi: int = 150) -> Image.Image:
     """
@@ -68,6 +74,31 @@ def load_pdf_as_image(pdf_path: str, dpi: int = 150) -> Image.Image:
     )
 
 
+def _looks_like_wireframe(pil_image: Image.Image) -> bool:
+    """
+    True for a digital low-fidelity wireframe: grayscale (no colour), a flat
+    background, a small set of gray levels (boxes and lines, no gradients or
+    photos) and some drawn structure. A blank page or a coloured UI is not one.
+    """
+    rgb = np.array(pil_image.convert("RGB"), dtype=np.float32)
+    color_diff = np.mean(np.abs(rgb[:, :, 0] - rgb[:, :, 1]) +
+                         np.abs(rgb[:, :, 1] - rgb[:, :, 2]))
+    if color_diff >= WIREFRAME_MAX_COLOR_DIFF:
+        return False
+
+    gray = np.array(pil_image.convert("L"))
+    hist = np.bincount(gray.ravel(), minlength=256)
+    background_level = int(hist.argmax())
+    # Pixels clearly different from the background are the drawn boxes, lines and text.
+    drawn_ratio = float(np.mean(np.abs(gray.astype(np.int16) - background_level) > 30))
+    if drawn_ratio < WIREFRAME_MIN_DRAWN_RATIO:
+        return False  # blank or nearly blank page
+
+    # Few dominant gray levels: flat boxes and crisp lines, not photos or gradients.
+    top_levels_share = float(np.sort(hist)[-WIREFRAME_TOP_LEVELS:].sum()) / gray.size
+    return top_levels_share >= WIREFRAME_MIN_TOP_LEVELS_SHARE
+
+
 def detect_modality(pil_image: Image.Image) -> str:
     """
     Heuristically identifies whether an image is a clean 'screenshot',
@@ -102,9 +133,10 @@ def detect_modality(pil_image: Image.Image) -> str:
         flat_patches = [std for std in sample_patches if std < 2.0]
         flat_ratio = len(flat_patches) / len(sample_patches)
 
-        # If more than 35% of sample patches are virtually flat, it's a digital screenshot/wireframe
+        # If more than 35% of sample patches are virtually flat, it's a digital image
+        # (screenshot or wireframe). Gray-box wireframes are told apart from screenshots below.
         if flat_ratio > 0.35:
-            return "screenshot"
+            return "wireframe" if _looks_like_wireframe(pil_image) else "screenshot"
 
     # 3. Check for color saturation: digital screenshots usually have distinct colors,
     # whereas pencil sketches on paper are predominantly grayscale with paper tint.
