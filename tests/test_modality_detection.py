@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from PIL import Image, ImageDraw
 
+from configs.config import MODALITY_VOCABULARY
 from src.vision.stage1_preprocessing import detect_modality, preprocess_image
 
 
@@ -118,3 +119,9 @@ def test_wireframe_is_not_cleaned_but_sketch_is(tmp_path):
     sk.save(sk_path)
     res = preprocess_image(sk_path, output_dir=str(tmp_path / "out"))
     assert not np.array_equal(np.array(Image.open(res.normalized_image_path)), np.array(sk))
+
+
+@pytest.mark.parametrize("maker", [make_screenshot, make_wireframe, make_sketch_photo])
+def test_detected_modality_is_in_the_shared_vocabulary(maker):
+    # Same three labels as the UIR schema enum (docs/schemas/ui_tree.schema.json).
+    assert detect_modality(maker()) in MODALITY_VOCABULARY
