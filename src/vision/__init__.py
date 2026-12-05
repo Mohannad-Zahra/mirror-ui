@@ -16,9 +16,15 @@ from src.vision.stage2a_vlm import (
     Qwen2VLInference,
     infer_elements,
 )
+from src.vision.stage2b_ocr import (
+    extract_text_regions,
+    parse_paddle_result,
+    polygon_to_bbox,
+)
 from src.vision.pipeline import (
     draw_debug_overlay,
     run_pipeline,
+    run_stage2b,
 )
 
 __all__ = [
@@ -32,6 +38,10 @@ __all__ = [
     "validate_and_filter_elements",
     "Qwen2VLInference",
     "infer_elements",
+    "extract_text_regions",
+    "parse_paddle_result",
+    "polygon_to_bbox",
     "draw_debug_overlay",
     "run_pipeline",
+    "run_stage2b",
 ]
