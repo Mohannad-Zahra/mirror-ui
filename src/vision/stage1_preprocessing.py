@@ -22,6 +22,10 @@ except ImportError:
 
 from src.common.types import Stage1Result
 
+# File types preprocess_image() accepts (ISSUE-004). Anything else raises ValueError.
+SUPPORTED_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".bmp", ".webp", ".tif", ".tiff")
+SUPPORTED_EXTENSIONS = SUPPORTED_IMAGE_EXTENSIONS + (".pdf",)
+
 # Wireframe detection thresholds (ISSUE-005)
 WIREFRAME_MAX_COLOR_DIFF = 3.0       # mean channel difference: below this is grayscale
 WIREFRAME_MIN_DRAWN_RATIO = 0.002    # share of pixels that are not background
@@ -34,6 +38,8 @@ def load_pdf_as_image(pdf_path: str, dpi: int = 150) -> Image.Image:
     Renders the first page of a PDF document to a PIL Image at the specified DPI.
     Tries pypdfium2, fitz (PyMuPDF), and pdf2image.
     """
+    errors = []
+
     # Attempt 1: pypdfium2 (fast and standalone)
     try:
         import pypdfium2 as pdfium
@@ -43,8 +49,8 @@ def load_pdf_as_image(pdf_path: str, dpi: int = 150) -> Image.Image:
         scale = dpi / 72.0
         pil_image = first_page.render(scale=scale).to_pil()
         return pil_image.convert("RGB")
-    except ImportError:
-        pass
+    except Exception as exc:  # missing package or a failed render: try the next backend
+        errors.append(f"pypdfium2: {exc}")
 
     # Attempt 2: PyMuPDF (fitz)
     try:
@@ -56,8 +62,8 @@ def load_pdf_as_image(pdf_path: str, dpi: int = 150) -> Image.Image:
         pix = page.get_pixmap(matrix=matrix)
         img = Image.frombytes("RGB", [pix.width, pix.height], pix.samples)
         return img
-    except ImportError:
-        pass
+    except Exception as exc:
+        errors.append(f"fitz: {exc}")
 
     # Attempt 3: pdf2image
     try:
@@ -65,12 +71,14 @@ def load_pdf_as_image(pdf_path: str, dpi: int = 150) -> Image.Image:
         images = convert_from_path(pdf_path, dpi=dpi, first_page=1, last_page=1)
         if images:
             return images[0].convert("RGB")
-    except ImportError:
-        pass
+        errors.append("pdf2image: no pages returned")
+    except Exception as exc:
+        errors.append(f"pdf2image: {exc}")
 
     raise RuntimeError(
         f"Unable to read PDF file '{pdf_path}'. "
-        "Please install 'pypdfium2' (recommended), 'PyMuPDF', or 'pdf2image'."
+        "Please install 'pypdfium2' (recommended), 'PyMuPDF', or 'pdf2image'. "
+        "Backend errors: " + "; ".join(errors)
     )
 
 
@@ -221,6 +229,11 @@ def preprocess_image(
 
     # 1. Load image (handle PDF or standard image)
     file_ext = os.path.splitext(input_path)[1].lower()
+    if file_ext not in SUPPORTED_EXTENSIONS:
+        raise ValueError(
+            f"Unsupported file type '{file_ext or input_path}'. "
+            f"Supported types: {', '.join(SUPPORTED_EXTENSIONS)}"
+        )
     if file_ext == ".pdf":
         raw_image = load_pdf_as_image(input_path, dpi=150)
     else:
