@@ -5,11 +5,13 @@ Backward-compatibility alias for src.vision.pipeline.
 from src.vision.pipeline import (
     draw_debug_overlay,
     run_pipeline,
+    run_stage2b,
 )
 
 __all__ = [
     "draw_debug_overlay",
     "run_pipeline",
+    "run_stage2b",
 ]
 
 if __name__ == "__main__":
