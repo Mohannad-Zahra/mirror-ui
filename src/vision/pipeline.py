@@ -1,18 +1,44 @@
 """
-Pipeline Orchestrator (Person 1 CV Pipeline: Stage 1 -> Stage 2A)
+Pipeline Orchestrator (Person 1 CV Pipeline: Stage 1 -> Stage 2A + Stage 2B)
 
-Connects Input Preprocessing and Qwen2-VL Element Inference.
+Connects Input Preprocessing, then runs Qwen2-VL Element Inference (Stage 2A) and
+PaddleOCR Text Extraction (Stage 2B) in parallel on the same normalized image.
 Includes an optional debug visualization tool to overlay bounding boxes.
 """
 
 import os
 import json
-from typing import Dict, Any, Optional
+from concurrent.futures import ThreadPoolExecutor
+from typing import Dict, Any, List, Optional, Tuple
 from PIL import Image, ImageDraw, ImageFont
 
 from src.vision.stage1_preprocessing import preprocess_image
 from src.vision.stage2a_vlm import infer_elements, Qwen2VLInference
-from src.common.types import Stage1Result, Stage2AResult
+from src.vision.stage2b_ocr import extract_text_regions
+from src.common.types import Stage1Result, Stage2AResult, TextRegion
+
+
+def run_stage2b(
+    normalized_image_path: str,
+    ocr_engine: Optional[Any] = None
+) -> Tuple[List[TextRegion], Dict[str, Any]]:
+    """
+    Runs Stage 2B and never raises: an OCR failure must not stop Stage 2A's result.
+
+    Returns the text regions and a result dict with status ('success' or 'failed'),
+    error_message, region_count and text_regions (the shape stored in the output JSON).
+    """
+    try:
+        regions = extract_text_regions(normalized_image_path, ocr_engine=ocr_engine)
+        status, error = "success", None
+    except Exception as exc:  # OCR is optional for the VLM result, report and carry on
+        regions, status, error = [], "failed", f"{type(exc).__name__}: {exc}"
+    return regions, {
+        "status": status,
+        "error_message": error,
+        "region_count": len(regions),
+        "text_regions": [r.to_dict() for r in regions],
+    }
 
 
 def draw_debug_overlay(
@@ -68,10 +94,12 @@ def run_pipeline(
     model_name: str = "Qwen/Qwen2-VL-7B-Instruct",
     use_4bit: bool = True,
     vlm_engine: Optional[Qwen2VLInference] = None,
-    save_debug_image: bool = True
+    save_debug_image: bool = True,
+    run_ocr: bool = True,
+    ocr_engine: Optional[Any] = None
 ) -> Dict[str, Any]:
     """
-    Runs the vision pipeline from Stage 1 to Stage 2A.
+    Runs the vision pipeline: Stage 1, then Stage 2A (VLM) and Stage 2B (OCR) in parallel.
 
     Parameters:
         input_file_path: Path to raw input image or PDF.
@@ -80,9 +108,12 @@ def run_pipeline(
         use_4bit: Whether to load model with 4-bit quantization.
         vlm_engine: Optional pre-loaded Qwen2VLInference instance.
         save_debug_image: Whether to generate a bounding box overlay PNG.
+        run_ocr: Whether to run Stage 2B (PaddleOCR). On by default.
+        ocr_engine: Optional pre-built OCR engine (mainly for tests).
 
     Returns:
-        Dictionary containing metadata, Stage 1 result, and Stage 2A element list.
+        Dictionary containing metadata, the Stage 1 result, the Stage 2A element list
+        and the Stage 2B text regions. Stage 3 (fusion) is what combines the two.
     """
     os.makedirs(output_dir, exist_ok=True)
 
@@ -97,19 +128,31 @@ def run_pipeline(
     print(f"  Normalized size   : {stage1_res.normalized_size}")
     print(f"  Resize ratio      : {stage1_res.resize_ratio:.4f}")
 
-    print(f"\n=== [Stage 2A] Running VLM Element Inference (Qwen2-VL) ===")
+    print(f"\n=== [Stage 2A] VLM element inference (Qwen2-VL) + [Stage 2B] OCR, in parallel ===")
     if vlm_engine is None:
         vlm_engine = Qwen2VLInference(model_name=model_name, use_4bit=use_4bit)
 
-    stage2_res = infer_elements(
-        normalized_image_path=stage1_res.normalized_image_path,
-        vlm_engine=vlm_engine
-    )
+    image_path = stage1_res.normalized_image_path
+    # Both stages only read the same normalized image file and share no state.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        vlm_future = pool.submit(infer_elements, normalized_image_path=image_path, vlm_engine=vlm_engine)
+        ocr_future = pool.submit(run_stage2b, image_path, ocr_engine) if run_ocr else None
+        stage2_res = vlm_future.result()
+        if ocr_future is not None:
+            _, stage2b_dict = ocr_future.result()
+        else:
+            stage2b_dict = {
+                "status": "skipped", "error_message": None, "region_count": 0, "text_regions": []
+            }
 
-    print(f"  Inference status  : {stage2_res.status}")
-    print(f"  Elements detected : {len(stage2_res.elements)}")
+    print(f"  [2A] Inference status  : {stage2_res.status}")
+    print(f"  [2A] Elements detected : {len(stage2_res.elements)}")
     if stage2_res.error_message:
-        print(f"  Warning / Error   : {stage2_res.error_message}")
+        print(f"  [2A] Warning / Error   : {stage2_res.error_message}")
+    print(f"  [2B] OCR status        : {stage2b_dict['status']}")
+    print(f"  [2B] Text regions      : {stage2b_dict['region_count']}")
+    if stage2b_dict["error_message"]:
+        print(f"  [2B] Warning / Error   : {stage2b_dict['error_message']}")
 
     # Optional debug visualization
     base_name = os.path.splitext(os.path.basename(input_file_path))[0]
@@ -121,7 +164,8 @@ def run_pipeline(
     combined_output = {
         "source_file": input_file_path,
         "stage1_preprocessing": stage1_res.to_dict(),
-        "stage2a_vlm_elements": stage2_res.to_dict()
+        "stage2a_vlm_elements": stage2_res.to_dict(),
+        "stage2b_ocr_text_regions": stage2b_dict
     }
 
     # Save output JSON
