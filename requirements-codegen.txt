@@ -1,0 +1,4 @@
+﻿-r requirements.txt
+chromadb>=1.0
+sentence-transformers>=2.7
+google-adk>=1.0
