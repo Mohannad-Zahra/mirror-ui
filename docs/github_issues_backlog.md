@@ -233,11 +233,11 @@ This project builds an end-to-end system that takes a raw UI image (screenshot, 
 - Limit to first PDF page only (UQ-07 resolution).
 
 **Acceptance Criteria:**
-- [ ] A valid single-page PDF is rendered to a PIL Image at 150 DPI (verify via `image.size` proportional to 150 DPI scaling).
-- [ ] A JPEG with camera EXIF rotation is correctly oriented after loading.
-- [ ] A PNG loads without modification.
-- [ ] An unsupported file type (e.g., `.svg`) raises `ValueError` with a descriptive message.
-- [ ] All three PDF backends are tried in order; the test suite mocks each failure individually to verify fallback behavior.
+- [x] A valid single-page PDF is rendered to a PIL Image at 150 DPI (verify via `image.size` proportional to 150 DPI scaling).
+- [x] A JPEG with camera EXIF rotation is correctly oriented after loading.
+- [x] A PNG loads without modification.
+- [x] An unsupported file type (e.g., `.svg`) raises `ValueError` with a descriptive message.
+- [x] All three PDF backends are tried in order; the test suite mocks each failure individually to verify fallback behavior.
 
 ---
 
@@ -257,14 +257,14 @@ This project builds an end-to-end system that takes a raw UI image (screenshot, 
 - EXIF camera tag detection (`Make`, `Model`, `DateTimeOriginal`).
 - Background uniformity patch sampling heuristic (flat ratio > 0.35 → screenshot).
 - Color saturation / grayscale heuristic (color_diff < 8.0 → sketch).
-- Wireframe classification decision (see UQ-08 — for v1, wireframe falls under `screenshot`; this must be documented in code as a known limitation).
+- Wireframe classification (see UQ-08 — `detect_modality()` returns one of three labels: `screenshot`, `wireframe` or `sketch`).
 - `forced_input_type` override parameter support.
 
 **Acceptance Criteria:**
-- [ ] A clean browser screenshot is classified as `screenshot`.
-- [ ] A photograph of a hand-drawn sketch (provided as a test fixture) is classified as `sketch`.
-- [ ] A low-fidelity grayscale wireframe PNG is classified as `screenshot` (wireframe = screenshot for v1).
-- [ ] `forced_input_type="sketch"` overrides detection regardless of image content.
+- [x] A clean browser screenshot is classified as `screenshot`.
+- [x] A photograph of a hand-drawn sketch (provided as a test fixture) is classified as `sketch`.
+- [x] A low-fidelity grayscale wireframe PNG is classified as `wireframe` (three-way modality per UQ-08).
+- [x] `forced_input_type="sketch"` overrides detection regardless of image content.
 - [ ] Unit tests cover all three branches with actual test image fixtures committed to `tests/fixtures/`.
 
 ---
@@ -416,13 +416,13 @@ This project builds an end-to-end system that takes a raw UI image (screenshot, 
 - Return `List[TextRegion]` where `TextRegion` has `text: str`, `confidence: float`, `bounds: BoundingBox`.
 
 **Acceptance Criteria:**
-- [ ] Given a test PNG with two clearly rendered text strings, both are returned as `TextRegion` objects with exact text matches.
-- [ ] A `TextRegion` with mocked `confidence=0.55` is excluded from results.
-- [ ] A `TextRegion` with mocked `confidence=0.6` is included.
-- [ ] Parsing is unit-tested with a mocked PaddleOCR 3.x result dict (`rec_texts`, `rec_scores`, `rec_polys`), including the empty-result case.
-- [ ] `python -c "import cv2; print(cv2.__version__)"` succeeds after `pip install -r requirements.txt` (resolve any `opencv-python` vs. `opencv-contrib-python` conflict if `cv2` misbehaves).
-- [ ] The AABB conversion for a rotated polygon correctly returns the min/max envelope.
-- [ ] Text content is not uppercased, lowercased, corrected, or modified in any way.
+- [x] Given a test PNG with two clearly rendered text strings, both are returned as `TextRegion` objects with exact text matches.
+- [x] A `TextRegion` with mocked `confidence=0.55` is excluded from results.
+- [x] A `TextRegion` with mocked `confidence=0.6` is included.
+- [x] Parsing is unit-tested with a mocked PaddleOCR 3.x result dict (`rec_texts`, `rec_scores`, `rec_polys`), including the empty-result case.
+- [x] `python -c "import cv2; print(cv2.__version__)"` succeeds after `pip install -r requirements.txt` (resolve any `opencv-python` vs. `opencv-contrib-python` conflict if `cv2` misbehaves).
+- [x] The AABB conversion for a rotated polygon correctly returns the min/max envelope.
+- [x] Text content is not uppercased, lowercased, corrected, or modified in any way.
 
 ---
 
@@ -443,9 +443,9 @@ This project builds an end-to-end system that takes a raw UI image (screenshot, 
 - Verify that Stage 2B reads from the same normalized PNG path as Stage 2A without any shared state.
 
 **Acceptance Criteria:**
-- [ ] Integration test with a screenshot fixture containing the word "Login" produces a `TextRegion` with `text == "Login"`.
-- [ ] Stage 2A and Stage 2B can be called in either order on the same `Stage1Result` with identical results each time (statelessness).
-- [ ] No test requires Stage 2A to have run before Stage 2B.
+- [x] Integration test with a screenshot fixture containing the word "Login" produces a `TextRegion` with `text == "Login"`.
+- [x] Stage 2A and Stage 2B can be called in either order on the same `Stage1Result` with identical results each time (statelessness).
+- [x] No test requires Stage 2A to have run before Stage 2B.
 
 ---
 
@@ -1494,4 +1494,4 @@ Phase 4 — Evaluation, Observability, Integration (Months 3–5)
 ### Known Limitations (Reported, Not Assumed Away)
 - **UQ-03, UQ-04:** Containment and gap calibration values unknown until ISSUE-016 and ISSUE-019 are run. Downstream acceptance criteria reference "confirmed threshold" rather than hard-coded numbers.
 - **UQ-05:** Visual metric composite weights require a hand-labeled set that does not yet exist. ISSUE-041 notes this and defers weight finalization.
-- **UQ-08:** Wireframe modality detection heuristic is not fully specified. ISSUE-005 resolves as "wireframe = screenshot for v1" and documents the limitation explicitly in code.
+- **UQ-08:** Wireframe modality detection was underspecified. ISSUE-005 resolves it with three-way detection: `detect_modality()` returns `screenshot`, `wireframe` or `sketch`, and the wireframe heuristic is documented with named thresholds in `src/vision/stage1_preprocessing.py`.
