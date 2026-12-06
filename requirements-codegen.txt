@@ -1,0 +1,5 @@
+﻿# Pipeline 2 (code generation) extras: RAG store, embedders, ADK wrappers
+-r requirements.txt
+chromadb>=1.0
+sentence-transformers>=2.7
+google-adk>=1.0
