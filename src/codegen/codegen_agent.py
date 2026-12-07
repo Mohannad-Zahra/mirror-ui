@@ -1,0 +1,286 @@
+"""
+ISSUE-033 (GitHub #34): CodeGenAgent core — prompt assembly with UIR + parent code + RAG examples.
+
+No ADK import here (same split as componentization.py / adk_agents.py): this module is plain Python
+so it can be unit-tested without a model server.
+
+    messages = build_codegen_prompt(subtree, parent_code=..., rag_examples=..., component=...)
+    jsx      = generate_jsx(subtree, ..., chat=openai_chat(base_url, model))
+
+Pipeline path: ``generate_jsx_async(subtree, chat=...)`` takes any ``async (messages) -> str``, so
+ISSUE-032's profile-routed router plugs in directly (``lambda m: router.complete(role, m)``) and
+ISSUE-034's fan-out can await it. ``openai_chat`` stays as a standalone sync adapter for one-off
+scripts and the live-model test.
+
+The prompt has the five sections from the spec, in order:
+    (1) role + task            -> system message
+    (2) UIR subtree as JSON    -> user message
+    (3) parent code context    -> user message (omitted when None)
+    (4) RAG few-shot examples  -> user message (omitted when empty)
+    (5) output instructions    -> user message, last, so it is the freshest thing the model reads
+
+The coder model must answer with plain text (no `tools` in the request): Qwen2.5-Coder's tool-call
+output does not match vLLM's `hermes` parser (unified spec, section on CodeGenAgent).
+"""
+
+import json
+import re
+import urllib.request
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Union
+
+ChatFn = Callable[[List[Dict[str, str]]], str]
+ChatAsyncFn = Callable[[List[Dict[str, str]]], Awaitable[str]]
+
+# Fields that help the model write JSX. Everything else (bounds, parent_id, repeated_pattern, ...)
+# is dropped: it costs tokens, which matters on the 3B laptop profile, and the model cannot use it.
+# This allowlist mirrors docs/schemas/ui_tree.schema.json (UIRNodeBase.properties).
+_KEEP_FIELDS = ("id", "type", "text", "child_text_nodes", "style_hints",
+                "direction", "gap", "align", "justify", "component", "items")
+
+# Fields kept on a child when a deep subtree is degraded: enough to render a list expression.
+_SHALLOW_FIELDS = ("id", "type", "text", "component", "items")
+
+# Context budget. Dropping fields shrinks a typical subtree ~10x, but Design2Code pages have deep
+# trees, and the fan-out step (ISSUE-034) re-sends parent code with every child.
+MAX_SUBTREE_CHARS = 6000
+MAX_RAG_EXAMPLES = 3
+MAX_RAG_EXAMPLE_CHARS = 2500
+
+# Semantic UIR labels -> Tailwind. Given to the model as a table so every call maps labels the same way.
+TAILWIND_MAP = {
+    "direction": {"row": "flex flex-row", "column": "flex flex-col", "grid": "grid", "none": "(no layout class)"},
+    "gap": {"none": "gap-0", "small": "gap-2", "medium": "gap-4", "large": "gap-8"},
+    "align": {"start": "items-start", "center": "items-center", "end": "items-end", "stretch": "items-stretch"},
+    "justify": {"start": "justify-start", "center": "justify-center", "end": "justify-end",
+                "between": "justify-between"},
+    "rounded": {"none": "rounded-none", "sm": "rounded-sm", "md": "rounded-md", "lg": "rounded-lg",
+                "full": "rounded-full"},
+    "shadow": {"none": "shadow-none", "sm": "shadow-sm", "md": "shadow-md", "lg": "shadow-lg"},
+}
+
+SYSTEM_PROMPT = (
+    "You are an expert React + Tailwind CSS developer. You convert a UI description (a JSON tree "
+    "called UIR) into one React functional component.\n"
+    "Rules:\n"
+    "- Use Tailwind utility classes only: no inline styles, no CSS files, no CSS modules.\n"
+    "- Use semantic HTML (button, nav, header, form, input, img, h1-h6, p, ul/li) where it fits.\n"
+    "- Copy every `text` value exactly, character for character. Never fix, translate or reword it.\n"
+    "- Hex colors in style_hints become arbitrary values, e.g. background \"#2563eb\" -> bg-[#2563eb].\n"
+    "- A node of type `component_list` renders its `component` once per entry in `items`, using "
+    "items.map(...) with each item's `props`.\n"
+    "Label -> Tailwind mapping:\n"
+    + "\n".join(f"- {field}: " + ", ".join(f"{k} -> {v}" for k, v in m.items()) for field, m in TAILWIND_MAP.items())
+)
+
+OUTPUT_INSTRUCTIONS = (
+    "Return ONLY the JSX source of one component file: imports (if any), the function, "
+    "and `export default`. No markdown code fences, no explanation before or after the code."
+)
+
+# Page-shell types go to the heavy model in --profile benchmark (ISSUE-032 routing roles).
+SHELL_TYPES = ("container", "section", "header", "footer", "navbar", "sidebar")
+
+# Any language tag: Qwen emits ```javascript and ```html as often as ```jsx. Only the
+# opening line is consumed, so `\r\n` files and empty fence info strings both work.
+_FENCE = re.compile(r"```[\w+-]*[ \t]*\r?\n(.*?)```", re.S)
+_CODE_START = re.compile(r"^(?:import|export|const|let|function|/\*\*|//)", re.M)
+_EMPTY = (None, "", [], {})
+
+
+# --- UIR slimming ------------------------------------------------------------
+
+def slim_uir(node: Dict[str, Any]) -> Dict[str, Any]:
+    """Copy of a UIR (sub)tree with only the fields the model needs and no null / empty values."""
+    out: Dict[str, Any] = {}
+    for key in _KEEP_FIELDS:
+        value = node.get(key)
+        if key == "style_hints" and isinstance(value, dict):
+            value = {k: v for k, v in value.items() if v not in (None, "", "none")}
+        if value in _EMPTY:
+            continue
+        out[key] = value
+    kids = [slim_uir(c) for c in node.get("children") or []]
+    if kids:
+        out["children"] = kids
+    return out
+
+
+def _uir_json(subtree: Dict[str, Any]) -> str:
+    """`slim_uir` serialized, degraded if it still blows the context budget.
+
+    Degradation drops whole children from the end (never slices the string, which would hand the
+    model invalid JSON) and keeps `component`/`items` on the surviving shallow children, because
+    without them the model cannot write the `items.map(...)` expression for a component list.
+    """
+    text = json.dumps(slim_uir(subtree), indent=2, ensure_ascii=False)
+    if len(text) <= MAX_SUBTREE_CHARS:
+        return text
+
+    shallow = {k: v for k, v in slim_uir(subtree).items() if k != "children"}
+    kids = [{k: v for k, v in slim_uir(child).items() if k in _SHALLOW_FIELDS}
+            for child in (subtree.get("children") or [])]
+
+    had_grandchildren = any(child.get("children") for child in (subtree.get("children") or []))
+    dropped = 0
+    while kids:
+        candidate = dict(shallow, children=kids)
+        if dropped:
+            candidate["_note"] = f"{dropped} more children omitted to fit the context window"
+        elif had_grandchildren:
+            candidate["_note"] = ("children are shown without their grandchildren to fit the "
+                                  "context window")
+        text = json.dumps(candidate, indent=2, ensure_ascii=False)
+        if len(text) <= MAX_SUBTREE_CHARS:
+            return text
+        kids.pop()
+        dropped += 1
+
+    note = (f"all {dropped} children omitted to fit the context window" if dropped
+            else "no children to render")
+    return json.dumps(dict(shallow, _note=note), indent=2, ensure_ascii=False)
+
+
+# --- prompt assembly ---------------------------------------------------------
+
+def _format_few_shot_local(hit: Dict[str, Any]) -> str:
+    """Offline fallback if src.codegen.rag is unavailable (ISSUE-031 owns the real formatter)."""
+    kind = hit.get("component_type", "component")
+    level = hit.get("level", "component")
+    description = hit.get("description", "")
+    return (f"Here is a similar working component ({kind}, {level} level: {description}). "
+            f"Adapt it to the UIR:\n```jsx\n{hit.get('code', '')}\n```")
+
+
+def _example_text(example: Union[str, Dict[str, Any]]) -> str:
+    """RAG hits come as dicts from RAGRetrievalTool (with a ready `few_shot` string); strings pass through."""
+    if isinstance(example, str):
+        return example
+    if example.get("few_shot"):
+        return str(example["few_shot"])
+    try:  # imported lazily: src.codegen.rag needs the config constants from ISSUE-030/031
+        from src.codegen.rag.retrieval import format_few_shot
+    except ImportError:
+        return _format_few_shot_local(example)
+    return format_few_shot(example)
+
+
+def role_for(node: Dict[str, Any], *, is_root: bool = False) -> str:
+    """Route the page shell to `codegen_shell` and leaves to `codegen_leaf` (ISSUE-032)."""
+    if is_root or node.get("type") in SHELL_TYPES:
+        return "codegen_shell"
+    return "codegen_leaf"
+
+
+def build_codegen_prompt(subtree: Dict[str, Any], parent_code: Optional[str] = None,
+                         rag_examples: Iterable[Union[str, Dict[str, Any]]] = (),
+                         component: Optional[Dict[str, Any]] = None) -> List[Dict[str, str]]:
+    """Chat messages for one CodeGenAgent call.
+
+    subtree:      the UIR node to implement (a page shell, a section, or a component template).
+    parent_code:  JSX already generated for the parent, so the child fits inside it (None for the root).
+    rag_examples: RAGRetrievalTool hits (dicts) or ready few-shot strings.
+    component:    an entry of componentize(...)['components'] when generating a reusable component;
+                  its name and props become part of the task.
+    """
+    if component:
+        props = ", ".join(p["name"] if isinstance(p, dict) else str(p) for p in component.get("props", []))
+        task = (f"Write the reusable component `{component['name']}`"
+                + (f" with props {{{props}}}" if props else "") + ". Use the props instead of hard-coded values.")
+    else:
+        task = f"Write the component for the UIR node `{subtree.get('id', 'root')}` (type: {subtree.get('type')})."
+
+    sections = [f"## Task\n{task}",
+                "## UIR\n```json\n" + _uir_json(subtree) + "\n```"]
+    if parent_code:
+        sections.append("## Parent component (already generated; your component is rendered inside it)\n"
+                        "```jsx\n" + parent_code.strip() + "\n```")
+
+    examples = [str(_example_text(e))[:MAX_RAG_EXAMPLE_CHARS]
+                for e in list(rag_examples)[:MAX_RAG_EXAMPLES]]
+    examples = [e for e in examples if e.strip()]
+    if examples:
+        sections.append("## Reference examples\n" + "\n\n".join(examples))
+
+    sections.append("## Output format\n" + OUTPUT_INSTRUCTIONS)
+
+    return [{"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": "\n\n".join(sections)}]
+
+
+def prompt_text(messages: List[Dict[str, str]]) -> str:
+    """The whole prompt as one string (for tests and debug logs)."""
+    return "\n\n".join(f"[{m['role']}]\n{m['content']}" for m in messages)
+
+
+# --- output cleaning ---------------------------------------------------------
+
+def clean_model_output(text: str) -> str:
+    """Turn the raw model reply into plain JSX source.
+
+    Handles the three shapes small models actually produce:
+    1. already-clean code (returned unchanged, minus surrounding whitespace);
+    2. code wrapped in a ```jsx / ``` fence (fence removed, first block wins);
+    3. prose before and/or after the code, fenced or not (prose removed).
+
+    Raises ValueError on an empty reply, which the caller treats as a generation failure rather
+    than handing `undefined` to the Babel gate.
+    """
+    if text is None:
+        raise ValueError("model returned no text")
+    raw = str(text).strip()
+    if not raw:
+        raise ValueError("model returned empty text")
+
+    fence = _FENCE.search(raw)
+    if fence:
+        return fence.group(1).strip()
+
+    start = _CODE_START.search(raw)
+    if start is None:
+        return raw  # no recognisable code boundary: hand it over as-is; the syntax gate will judge.
+    return raw[start.start():].strip()
+
+
+# --- transports --------------------------------------------------------------
+
+def openai_chat(base_url: str, model: str, temperature: float = 0.2, max_tokens: int = 2048,
+                timeout: float = 120.0) -> ChatFn:
+    """chat(messages) -> reply text, for any OpenAI-compatible server (vLLM, Ollama's /v1).
+    No `tools` field is sent, so the model answers in plain text.
+
+    Standalone adapter: it hard-codes one endpoint, so it bypasses profile routing. In the pipeline
+    use ``generate_jsx_async`` with the profile router instead.
+    """
+    url = base_url.rstrip("/") + "/chat/completions"
+
+    def chat(messages: List[Dict[str, str]]) -> str:
+        body = {"model": model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
+        req = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read())["choices"][0]["message"]["content"] or ""
+
+    return chat
+
+
+async def generate_jsx_async(subtree: Dict[str, Any], chat: "ChatAsyncFn",
+                             parent_code: Optional[str] = None,
+                             rag_examples: Iterable[Union[str, Dict[str, Any]]] = (),
+                             component: Optional[Dict[str, Any]] = None) -> str:
+    """Async twin of `generate_jsx` for the ADK fan-out path (ISSUE-034).
+
+    `chat` is any ``async (messages) -> str`` — e.g. ``lambda m: router.complete(role, m)`` once
+    ISSUE-032's LLMRouter lands, or an ADK tool wrapper. Kept async on purpose: a sync bridge would
+    call `asyncio.run` per node and break a router holding one open HTTP client.
+    """
+    messages = build_codegen_prompt(subtree, parent_code, rag_examples, component)
+    return clean_model_output(await chat(messages))
+
+
+# --- entry point -------------------------------------------------------------
+
+def generate_jsx(subtree: Dict[str, Any], chat: ChatFn, parent_code: Optional[str] = None,
+                 rag_examples: Iterable[Union[str, Dict[str, Any]]] = (),
+                 component: Optional[Dict[str, Any]] = None) -> str:
+    """One CodeGenAgent call: build the prompt, ask the model, return clean JSX."""
+    messages = build_codegen_prompt(subtree, parent_code, rag_examples, component)
+    return clean_model_output(chat(messages))
