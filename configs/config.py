@@ -108,8 +108,10 @@ RAG_COLLECTION = "ui_patterns"
 # Persisted index location, relative to the repository root (gitignored build artifact).
 RAG_PERSIST_DIR = "data/rag/chroma"
 # Hits returned per retrieval stage.
-# PROVISIONAL: tuned empirically by Benchmark Gate 1 (ISSUE-049).
-RAG_TOP_K = 4
+# 3 matches the retrieval contract in docs/github_issues_backlog.md (ISSUE-031:
+# "top_k=3 returns exactly 3 results") and the default of rag_retrieval_tool().
+# Benchmark Gate 1 (ISSUE-049) may tune it later.
+RAG_TOP_K = 3
 # Embedder spec consumed by src.codegen.rag.embeddings.get_embedder().
 # CPU-only by design: keeps GPU VRAM free for the coder model (revisited in Gate 1).
 RAG_EMBEDDER_DEFAULT = "qwen3-0.6b"
