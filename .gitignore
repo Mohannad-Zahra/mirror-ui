@@ -16,3 +16,6 @@ outputs/
 venv/
 .venv/
 env/
+
+# RAG index build artifact (configs.config.RAG_PERSIST_DIR)
+data/

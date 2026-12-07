@@ -97,3 +97,19 @@ STAGE2A_REMOTE_SPACE = "GanymedeNil/Qwen2-VL-7B"
 STAGE2A_REMOTE_API_NAME = "/run_example"
 STAGE2A_REMOTE_IMAGE_PARAM = "image"
 STAGE2A_REMOTE_TEXT_PARAM = "text_input"
+
+# --- Pipeline 2: Hierarchical RAG (ISSUE-030 / ISSUE-031) --------------------
+# Regression fix: these five names are imported by src/codegen/rag/* and were
+# missing from main after the US-04 merge, which made every RAG import fail.
+# The RAG corpus is split into the three hierarchy levels from spec section 2.4.
+RAG_LEVELS = ("page_shell", "section", "component")
+# ChromaDB collection name inside the persistent directory.
+RAG_COLLECTION = "ui_patterns"
+# Persisted index location, relative to the repository root (gitignored build artifact).
+RAG_PERSIST_DIR = "data/rag/chroma"
+# Hits returned per retrieval stage.
+# PROVISIONAL: tuned empirically by Benchmark Gate 1 (ISSUE-049).
+RAG_TOP_K = 4
+# Embedder spec consumed by src.codegen.rag.embeddings.get_embedder().
+# CPU-only by design: keeps GPU VRAM free for the coder model (revisited in Gate 1).
+RAG_EMBEDDER_DEFAULT = "qwen3-0.6b"
