@@ -28,8 +28,9 @@ import re
 import urllib.request
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Union
 
+from src.codegen.rag.retrieval import format_few_shot
+
 ChatFn = Callable[[List[Dict[str, str]]], str]
-ChatAsyncFn = Callable[[List[Dict[str, str]]], Awaitable[str]]
 
 # Fields that help the model write JSX. Everything else (bounds, parent_id, repeated_pattern, ...)
 # is dropped: it costs tokens, which matters on the 3B laptop profile, and the model cannot use it.
