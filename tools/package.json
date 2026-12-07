@@ -1,0 +1,14 @@
+{
+  "name": "mirror-ui-tools",
+  "private": true,
+  "description": "Node subprocess tools for the Mirror-UI code generation pipeline (EPIC-16)",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@babel/parser": "^7.26.0"
+  }
+}
