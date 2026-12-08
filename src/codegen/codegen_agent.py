@@ -277,9 +277,11 @@ async def generate_jsx_async(subtree: Dict[str, Any], chat: "ChatAsyncFn",
                              children: Optional[Iterable[Dict[str, Any]]] = None) -> str:
     """Async twin of `generate_jsx` for the ADK fan-out path (ISSUE-034).
 
-    `chat` is any ``async (messages) -> str`` — e.g. ``lambda m: router.complete(role, m)`` once
-    ISSUE-032's LLMRouter lands, or an ADK tool wrapper. Kept async on purpose: a sync bridge would
-    call `asyncio.run` per node and break a router holding one open HTTP client.
+    `chat` is any ``async (messages) -> str`` — in the pipeline that is
+    ``chat_for(router, role)`` from ``src.codegen.llm_client``, which unwraps the LLMResponse to
+    text. Passing ``router.complete`` itself would hand an object to `clean_model_output` and
+    produce garbage JSX. Kept async on purpose: a sync bridge would call `asyncio.run` per node and
+    break a router holding one open HTTP client.
     """
     messages = build_codegen_prompt(subtree, parent_code, rag_examples, component, children)
     return clean_model_output(await chat(messages))

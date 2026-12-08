@@ -13,6 +13,28 @@ wave 2   brand_nav  signup_link  login_card  ...
 A node is never scheduled before its parent, because each call gets its parent's generated JSX as
 context — that is what makes a child fit inside the markup it is rendered into.
 
+## Which nodes get their own component
+
+Not every node deserves a model call. On the `login_form` example the tree has 23 nodes but only
+**10** are generated:
+
+| node | its own component? | why |
+| --- | --- | --- |
+| `root_page`, `top_header`, `auth_section`, `login_card`, `login_form`, ... | ✅ | they have children — they are the structure |
+| a node named by componentization (`ISSUE-029`) or flagged `repeated_pattern` | ✅ | it is reused, so it must be a component |
+| `email_input`, `brand_logo`, `remember_checkbox`, `signup_link`, ... (13 leaves) | ❌ | the parent writes them inline |
+
+A leaf is two lines of JSX. Giving each one its own call and its own `Button2.jsx` costs ~20 s per
+leaf on the laptop profile, and small models write worse code for tiny isolated fragments. Knobs:
+
+```python
+await generate_tree(root, chat_for_role, split_leaves=True)   # every node own component (23 calls)
+await generate_tree(root, chat_for_role, max_depth=2)         # nothing below depth 2 is split
+await generate_tree(root, chat_for_role, component_entries=componentize(doc))  # named components win
+```
+
+`componentize()` output always wins: a repeated pattern stays a component even when it is a leaf.
+
 ## Usage
 
 ```python
@@ -28,7 +50,7 @@ result = await generate_tree(
     max_concurrency=3,
 )
 
-result.files            # {"App.jsx": ..., "src/components/CardA.jsx": ...}
+result.files            # {"src/App.jsx": ..., "src/components/CardA.jsx": ...}
 result.node_code        # node_id -> JSX (session state key "node_code")
 result.component_names  # node_id -> "CardA"     ("component_names")
 result.parent_of        # node_id -> parent id   ("parent_of")
@@ -44,16 +66,37 @@ state, which is what `CodeGenFanOutAgent` does.
 The shell must reference its children as `<ComponentName />`; the prompt tells it to and lists
 them under `## Children (generated separately)`. `FileAssemblyTool` then:
 
-1. adds one import per **successfully generated** child, after the last existing import, skipping
-   duplicates — the path is computed from the parent's own location (`App.jsx` imports
-   `./src/components/X`, a component imports `./X`);
+1. adds one import per **successfully generated** child, after the last existing import —
+   skipping duplicates and handling multi-line imports (`import {\n  useState,\n} from "react";`),
+   where inserting after the first line would break the file. The path is computed from the
+   parent's own location (`src/App.jsx` imports `./components/X`, a component imports `./X`);
 2. never imports a component whose generation failed, and never assembles a parent that failed
    (its children are still generated, just not linked);
 3. records `unreferenced`: children that were imported but that the shell's JSX never uses. An
    import is not usage — that is the signal loop #1 needs to retry a dropped section;
-4. guarantees **no orphans**: `App.jsx` reaches every generated file through imports, directly or
+4. never guesses the default export: a file with no `export default` gets **its own** component
+   name (`export default CardsSection;`), because `export default App;` inside `Section.jsx` is a
+   page that crashes at render;
+5. guarantees **no orphans**: `App.jsx` reaches every generated file through imports, directly or
    via its children (acceptance criterion 3). If a component ends up unreachable — because its
    parent failed, for instance — a direct import is added to `App.jsx` and a warning is recorded.
+
+## Prompt consistency
+
+The shell is told "your children are generated separately, do not re-implement them", so the UIR
+in its prompt must agree: split children appear as `{id, type, component_name}` references with
+**no subtree**, while inline leaves keep their full text and styling. Showing a split child's
+markup while asking the model not to write it is how you get duplicated sections.
+
+## Layout
+
+```
+src/App.jsx                 the page shell
+src/components/CardA.jsx    everything else
+```
+
+The standard Vite layout: nothing is written at the repository root. `ISSUE-039`'s render step
+consumes this directory as-is.
 
 ## Concurrency
 
@@ -76,4 +119,6 @@ instead, which is what the tests use for the error path.
 
 - No Babel gate in this module: validation is loop #1's job (`tools/babel_validate.js`).
 - No retries: a retry policy belongs with the repair loop, so failures are surfaced, not hidden.
+- RAG retrieval runs in a worker thread (`asyncio.to_thread`): embedding a query is synchronous and
+  would otherwise stall the sibling calls in the same wave.
 - `naming.py` still bypasses the router (known gap, see `docs/serving_profiles.md`).
