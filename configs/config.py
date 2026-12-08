@@ -81,6 +81,8 @@ CONTAINMENT_THRESHOLD = 0.75
 GAP_THRESHOLDS_PX = (4, 12, 28)
 # Coefficient-of-variation cut-off for row/column classification (ISSUE-017).
 DIRECTION_CV_THRESHOLD = 0.3
+# Centres within this fraction of mean element size fall in the same grid band (ISSUE-017).
+GRID_BAND_TOLERANCE = 0.5
 
 # Semantic label vocabularies (synced with docs/schemas/ui_tree.schema.json)
 MODALITY_VOCABULARY = ("screenshot", "wireframe", "sketch")
