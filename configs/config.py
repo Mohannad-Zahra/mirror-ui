@@ -89,6 +89,10 @@ ALIGN_CV_THRESHOLD = 0.1
 # Leading/trailing space <= this fraction of parent extent = touches edge (ISSUE-018).
 JUSTIFY_EDGE_TOLERANCE_RATIO = 0.05
 
+# --- Stage 7: UIR Validation & Serialization ---------------------------------
+# Rounding slack (px) before clamping back-scaled boxes to original image bounds (ISSUE-023).
+BOUNDS_TOLERANCE_PX = 1.0
+
 # Semantic label vocabularies (synced with docs/schemas/ui_tree.schema.json)
 MODALITY_VOCABULARY = ("screenshot", "wireframe", "sketch")
 DIRECTION_VOCABULARY = ("row", "column", "grid", "none")
