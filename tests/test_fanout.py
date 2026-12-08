@@ -32,7 +32,7 @@ def run(coro):
 
 # Componentization (ISSUE-029) names components; these fixtures do it explicitly so a test can
 # say "CardA was imported" instead of guessing the naming rule.
-NAMES = {"root_page": "RootPage", "cards_section": "CardsSection",
+NAMES = {"root_page": "App", "cards_section": "CardsSection",
          "card_a": "CardA", "card_b": "CardB", "card_c": "CardC"}
 
 
@@ -90,7 +90,8 @@ class Recorder:
                 if uid in self.fail:
                     raise RuntimeError(f"model exploded on {uid}")
                 kids = re.findall(r"`(\w+)` for node", prompt) if self.render else []
-                return self.body(_name_for(uid)) if not kids else _rendering(_name_for(uid), kids)
+                name = _prompt_component_name(prompt) or _name_for(uid)
+                return self.body(name) if not kids else _rendering(name, kids)
             finally:
                 self.in_flight -= 1
         return chat
@@ -102,6 +103,12 @@ def _node_from_prompt(prompt):
         return m.group(1)
     m = re.search(r'^## UIR\n```json\n(.*?)\n```', prompt, re.S | re.M)
     return json.loads(m.group(1)).get("id") if m else "?"
+
+
+def _prompt_component_name(prompt):
+    """The name the prompt asks for, if it names one."""
+    m = re.search(r"Write the (?:reusable )?component `([^`]+)`", prompt)
+    return m.group(1) if m else None
 
 
 def _name_for(uid):
@@ -233,7 +240,7 @@ def test_each_call_receives_the_parent_generated_jsx():
 
     section_prompt = next(c[2][-1]["content"] for c in rec.calls if c[1] == "cards_section")
     assert "## Parent component" in section_prompt
-    assert "export default function RootPage" in section_prompt  # the root shell
+    assert "export default function App" in section_prompt  # the root shell
 
     card_prompt = next(c[2][-1]["content"] for c in rec.calls if c[1] == "card_a")
     assert "## Parent component" in card_prompt
@@ -298,8 +305,8 @@ def test_bogus_bare_default_export_is_repointed():
     body = lambda n: f"function {n}(){{ return <div />; }}\n\nexport default App;"
     result = run(generate_tree(THREE_CARDS, Recorder(body=body)))
 
-    assert not [p for p, c in result.files.items() if "export default App;" in c]
     assert "export default CardsSection;" in result.files["src/components/CardsSection.jsx"]
+    assert "export default App;" in result.files["src/App.jsx"]  # the root really is App
     assert any("repointed" in w for w in result.warnings)
 
 
@@ -372,6 +379,25 @@ def test_a_declared_default_export_is_left_alone():
     assert fixed == decl and warning is None
 
 
+def test_the_root_shell_is_called_app():
+    """`src/App.jsx` must contain `App`, not `Container`: the file name and the component agree."""
+    from src.codegen.fanout import ROOT_COMPONENT_NAME
+
+    result = run(generate_tree(THREE_CARDS, Recorder(render=True)))
+    assert ROOT_COMPONENT_NAME == "App"
+    assert result.component_names["root_page"] == "App"
+    assert "export default function App" in result.files["src/App.jsx"]
+    assert "function Container" not in result.files["src/App.jsx"]
+
+
+def test_a_componentized_root_keeps_its_own_name():
+    """If ISSUE-029 named the root, that name wins — only the default is `App`."""
+    entries = {"root_page": {"name": "LandingPage", "props": []}}
+    result = run(generate_tree(THREE_CARDS, Recorder(render=True), component_entries=entries))
+    assert result.component_names["root_page"] == "LandingPage"
+    assert "function LandingPage" in result.files["src/App.jsx"]
+
+
 def test_generated_files_all_export_themselves():
     result = run(generate_tree(THREE_CARDS, Recorder(render=True)))
     for path, code in result.files.items():
@@ -401,7 +427,7 @@ def test_state_is_merged_into_an_existing_session():
 
 def test_vite_layout():
     assert APP_FILE == "src/App.jsx"
-    assert path_for("root", "RootPage", "root") == "src/App.jsx"
+    assert path_for("root", "App", "root") == "src/App.jsx"
     assert path_for("x", "CardA", "root") == "src/components/CardA.jsx"
     assert import_path(APP_FILE, "CardA") == "./components/CardA"
     assert import_path("src/components/Section.jsx", "CardA") == "./CardA"

@@ -99,12 +99,14 @@ markup while asking the model not to write it is how you get duplicated sections
 ## Layout
 
 ```
-src/App.jsx                 the page shell
+src/App.jsx                 the page shell — always a component named `App`
 src/components/CardA.jsx    everything else
 ```
 
-The standard Vite layout: nothing is written at the repository root. `ISSUE-039`'s render step
-consumes this directory as-is.
+The standard Vite layout: nothing is written at the repository root, and the file name and the
+component name agree — `src/App.jsx` contains `function App()` and `export default App;`, not a
+root component called `Container` after its UIR type. A componentization entry that names the root
+itself wins over that default. `ISSUE-039`'s render step consumes this directory as-is.
 
 ## Concurrency
 
