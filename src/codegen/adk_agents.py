@@ -4,6 +4,13 @@ Google ADK wrappers for the Pipeline 2 components (requires `google-adk`, see re
 IngestionAgent       ISSUE-028: custom agent (no LLM); stores the validated UIR in session state.
 subtree_hash_tool    ISSUE-029: FunctionTool around verify_repeated_patterns.
 rag_retrieval_tool   ISSUE-031: FunctionTool around the retrieval function.
+CodeGenFanOutAgent   ISSUE-034: fans the UIR tree out to CodeGenAgent calls, wave by wave.
+file_assembly_tool   ISSUE-034: FunctionTool around FileAssemblyTool.run (fan-in).
+
+The fan-out scheduling, assembly and state bookkeeping live in `src.codegen.fanout` as plain,
+tested Python; the class below is only the ADK shell around it. That split matters here: ADK's
+`ParallelAgent` is deprecated in favour of workflow graphs upstream, so the logic must not depend
+on it. `requirements-codegen.txt` pins `google-adk<2` for the same reason.
 """
 
 import json
@@ -14,11 +21,13 @@ from google.adk.events import Event, EventActions
 from google.adk.tools import FunctionTool
 
 from src.codegen.componentization import verify_repeated_patterns
+from src.codegen.fanout import FileAssemblyTool, generate_tree
 from src.codegen.ingestion import UIRValidationError, ingest_ui_tree
 from src.codegen.rag.retrieval import rag_retrieval_tool as _rag_retrieval_function
 
 STATE_UI_TREE = "ui_tree"
 STATE_UI_TREE_PATH = "ui_tree_path"
+STATE_CODEGEN_FILES = "codegen_files"
 
 
 class IngestionAgent(BaseAgent):
@@ -48,5 +57,61 @@ class IngestionAgent(BaseAgent):
         yield Event(author=self.name, actions=EventActions(state_delta={STATE_UI_TREE: doc}))
 
 
+class CodeGenFanOutAgent(BaseAgent):
+    """Generates every component for the UIR in session state ('ui_tree'), one depth level at a
+    time, siblings in parallel (see `src.codegen.fanout.generate_tree`).
+
+    The model seam is injected because ADK agents are constructed by the runner, not by us:
+    `build_codegen_fan_out(chat_for_role)` returns the class bound to one `role -> chat` factory.
+    """
+
+    name: str = "CodeGenFanOutAgent"
+    description: str = "Fans a UIR tree out to parallel CodeGenAgent calls and assembles the files."
+    max_concurrency: int = 3
+    strict: bool = False
+
+    # Set by `build_codegen_fan_out`; ADK builds agents from the class, so the seam cannot be a
+    # pydantic field holding a callable.
+    _chat_for_role = None
+
+    async def _run_async_impl(self, ctx) -> AsyncGenerator[Event, None]:
+        doc = ctx.session.state.get(STATE_UI_TREE)
+        if not doc:
+            yield Event(author=self.name, error_code="NO_UI_TREE",
+                        error_message="session state has no 'ui_tree'; run IngestionAgent first",
+                        actions=EventActions(escalate=True))
+            return
+        root = doc.get("root", doc) if isinstance(doc, dict) else doc
+        try:
+            result = await generate_tree(root, type(self)._chat_for_role,
+                                         max_concurrency=max_concurrency_of(self),
+                                         strict=self.strict)
+        except Exception as e:  # strict mode, or a bug in the traversal: never swallow silently
+            yield Event(author=self.name, error_code="CODEGEN_FAILED", error_message=str(e),
+                        actions=EventActions(escalate=True))
+            return
+        delta = result.state()
+        delta[STATE_CODEGEN_FILES] = dict(result.files)
+        if result.failures:
+            delta["codegen_failures"] = dict(result.failures)
+        yield Event(author=self.name, actions=EventActions(state_delta=delta))
+
+
+def max_concurrency_of(agent) -> int:
+    return getattr(agent, "max_concurrency", 3)
+
+
+def build_codegen_fan_out(chat_for_role, *, name: str = "CodeGenFanOutAgent",
+                          max_concurrency: int = 3, strict: bool = False):
+    """`chat_for_role` is `role -> async (messages) -> str`, e.g. `chat_for(router, role)`."""
+    bound = type(name, (CodeGenFanOutAgent,), {
+        "_chat_for_role": staticmethod(chat_for_role),
+        "max_concurrency": max_concurrency,
+        "strict": strict,
+    })
+    return bound
+
+
+file_assembly_tool = FunctionTool(func=FileAssemblyTool().run)
 subtree_hash_tool = FunctionTool(func=verify_repeated_patterns)
 rag_retrieval_function_tool = FunctionTool(func=_rag_retrieval_function)

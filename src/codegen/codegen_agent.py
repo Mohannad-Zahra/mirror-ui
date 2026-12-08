@@ -32,6 +32,8 @@ from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Uni
 from src.codegen.rag.retrieval import format_few_shot
 
 ChatFn = Callable[[List[Dict[str, str]]], str]
+# Async seam used by the ADK fan-out (ISSUE-034): `await chat(messages) -> str`.
+ChatAsyncFn = Callable[[List[Dict[str, str]]], Awaitable[str]]
 
 # Fields that help the model write JSX. Everything else (bounds, parent_id, repeated_pattern, ...)
 # is dropped: it costs tokens, which matters on the 3B laptop profile, and the model cannot use it.
@@ -162,7 +164,8 @@ def role_for(node: Dict[str, Any], *, is_root: bool = False) -> str:
 
 def build_codegen_prompt(subtree: Dict[str, Any], parent_code: Optional[str] = None,
                          rag_examples: Iterable[Union[str, Dict[str, Any]]] = (),
-                         component: Optional[Dict[str, Any]] = None) -> List[Dict[str, str]]:
+                         component: Optional[Dict[str, Any]] = None,
+                         children: Optional[Iterable[Dict[str, Any]]] = None) -> List[Dict[str, str]]:
     """Chat messages for one CodeGenAgent call.
 
     subtree:      the UIR node to implement (a page shell, a section, or a component template).
@@ -170,6 +173,9 @@ def build_codegen_prompt(subtree: Dict[str, Any], parent_code: Optional[str] = N
     rag_examples: RAGRetrievalTool hits (dicts) or ready few-shot strings.
     component:    an entry of componentize(...)['components'] when generating a reusable component;
                   its name and props become part of the task.
+    children:     the node's children, each with a `component_name` when they are generated
+                  separately (ISSUE-034 fan-out). The shell is told to render them as elements and
+                  not to implement them, which is what makes the fan-in assembly link the files.
     """
     if component:
         props = ", ".join(p["name"] if isinstance(p, dict) else str(p) for p in component.get("props", []))
@@ -183,6 +189,19 @@ def build_codegen_prompt(subtree: Dict[str, Any], parent_code: Optional[str] = N
     if parent_code:
         sections.append("## Parent component (already generated; your component is rendered inside it)\n"
                         "```jsx\n" + parent_code.strip() + "\n```")
+
+    kids = [c for c in (children or []) if c.get("component_name")]
+    if kids:
+        lines = [f"- `{c['component_name']}` for node `{c.get('id')}`"
+                 + (f" (type: {c['type']})" if c.get("type") else "")
+                 + (f", text: {str(c['text'])!r}" if c.get("text") else "")
+                 for c in kids]
+        sections.append(
+            "## Children (generated separately)\n"
+            "Each child below is written by its own call. Render every one of them as "
+            "`<ComponentName />` inside your JSX, in this order. Do not re-implement a child, do "
+            "not inline its markup, and do not import it — the imports are added afterwards.\n"
+            + "\n".join(lines))
 
     examples = [str(_example_text(e))[:MAX_RAG_EXAMPLE_CHARS]
                 for e in list(rag_examples)[:MAX_RAG_EXAMPLES]]
@@ -254,14 +273,15 @@ def openai_chat(base_url: str, model: str, temperature: float = 0.2, max_tokens:
 async def generate_jsx_async(subtree: Dict[str, Any], chat: "ChatAsyncFn",
                              parent_code: Optional[str] = None,
                              rag_examples: Iterable[Union[str, Dict[str, Any]]] = (),
-                             component: Optional[Dict[str, Any]] = None) -> str:
+                             component: Optional[Dict[str, Any]] = None,
+                             children: Optional[Iterable[Dict[str, Any]]] = None) -> str:
     """Async twin of `generate_jsx` for the ADK fan-out path (ISSUE-034).
 
     `chat` is any ``async (messages) -> str`` — e.g. ``lambda m: router.complete(role, m)`` once
     ISSUE-032's LLMRouter lands, or an ADK tool wrapper. Kept async on purpose: a sync bridge would
     call `asyncio.run` per node and break a router holding one open HTTP client.
     """
-    messages = build_codegen_prompt(subtree, parent_code, rag_examples, component)
+    messages = build_codegen_prompt(subtree, parent_code, rag_examples, component, children)
     return clean_model_output(await chat(messages))
 
 
@@ -269,7 +289,8 @@ async def generate_jsx_async(subtree: Dict[str, Any], chat: "ChatAsyncFn",
 
 def generate_jsx(subtree: Dict[str, Any], chat: ChatFn, parent_code: Optional[str] = None,
                  rag_examples: Iterable[Union[str, Dict[str, Any]]] = (),
-                 component: Optional[Dict[str, Any]] = None) -> str:
+                 component: Optional[Dict[str, Any]] = None,
+                 children: Optional[Iterable[Dict[str, Any]]] = None) -> str:
     """One CodeGenAgent call: build the prompt, ask the model, return clean JSX."""
-    messages = build_codegen_prompt(subtree, parent_code, rag_examples, component)
+    messages = build_codegen_prompt(subtree, parent_code, rag_examples, component, children)
     return clean_model_output(chat(messages))

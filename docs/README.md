@@ -6,6 +6,8 @@ This directory contains the unified specification, architectural diagram, and co
 - `Project Vision/mirror_ui_architecture.svg`: End-to-end architecture diagram covering Pipeline 1, Frozen UIR Contract, and Pipeline 2.
 - `schemas/`: UIR JSON schema (`ui_tree.schema.json`) and contract examples (ref: `ISSUE-001`).
 - `structural_signature_spec.md`: Structural signature DFS encoding specification (ref: `ISSUE-002`).
+- `serving_profiles.md`: Runtime profiles, per-agent model routing, server commands and troubleshooting (ref: `ISSUE-032`).
+- `codegen_fanout.md`: Top-down fan-out/fan-in code generation, assembly rules and concurrency caps (ref: `ISSUE-034`).
 - **Shared Code Contract & Defaults** (ref: `ISSUE-003`):
   - `../src/common/types.py` (re-exported by `../src/types.py`): Shared dataclasses (`UIElement`, `TextRegion`, `EnrichedUIElement`, `RepeatedPattern`, `UIRNode`) aligned with `ui_tree.schema.json`.
   - `../configs/config.py`: Central configuration constants (model IDs, resolution caps, OCR/IoU/containment/gap thresholds, and schema-synced label vocabularies).

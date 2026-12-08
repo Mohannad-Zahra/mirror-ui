@@ -2,4 +2,4 @@
 -r requirements.txt
 chromadb>=1.0
 sentence-transformers>=2.7
-google-adk>=1.0
+google-adk>=1.0,<2  # <2: ADK 2 deprecates ParallelAgent/SequentialAgent in favour of Workflow graphs
