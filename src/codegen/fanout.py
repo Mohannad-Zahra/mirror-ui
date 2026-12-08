@@ -1,7 +1,7 @@
 """
 ISSUE-034 (GitHub #35): fan-out / fan-in parallel code generation over the UIR tree.
 
-Top-down traversal: the root shell is generated first, then every node whose parent is already
+Top-down traversal: the page shell is generated first, then every node whose parent is already
 generated is dispatched in the same wave. Siblings in a wave run concurrently (``asyncio.gather``),
 and each call receives its parent's generated JSX as context, so a child knows what it is being
 rendered inside. ``FileAssemblyTool`` fans the results back in: it adds the child imports to the
@@ -10,6 +10,16 @@ parent file and stores the assembled parent, one level at a time, until the root
 Deliberately plain Python (no ADK import): the scheduling, the assembly and the bookkeeping are
 unit-testable without a model server or a Google account. The ADK wrapper lives in `adk_agents.py`
 (`CodeGenFanOutAgent`), next to `IngestionAgent`, following the same split as ISSUE-033.
+
+Which nodes become their own file (`plan_components`):
+
+    * any node that has children  — sections, cards, forms: the structural containers
+    * any node named by componentization (ISSUE-029) or flagged `repeated_pattern`
+    * optionally every leaf, with `split_leaves=True`
+
+Leaves are otherwise written **inline by their parent**: an icon, divider or label is two lines of
+JSX, and giving each its own model call and its own `Button2.jsx` costs 20 s and produces worse
+code on a 3B model. On the login form example that is 23 calls -> 8.
 
 Session state, keyed by node id — the three maps ISSUE-034 asks for:
 
@@ -28,13 +38,14 @@ instead of a broken import; `strict=True` turns the first failure into an except
 """
 
 import asyncio
+import copy
 import hashlib
 import logging
 import os
 import posixpath
 import re
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from src.codegen.codegen_agent import generate_jsx_async, role_for
 
@@ -47,7 +58,10 @@ STATE_PARENT_OF = "parent_of"
 DEFAULT_MAX_CONCURRENCY = 3
 CONCURRENCY_ENV = "MIRROR_UI_CODEGEN_CONCURRENCY"
 
-# Where generated files go, relative to the assembled project root.
+# Project layout, decided once here so imports, paths and ISSUE-039's Vite step cannot disagree:
+# the page shell is `src/App.jsx` and every other component is `src/components/<Name>.jsx`
+# (the standard Vite layout — nothing sits at the repository root).
+APP_FILE = "src/App.jsx"
 COMPONENTS_DIR = "src/components"
 
 _IMPORT_LINE = re.compile(r"^\s*import\s+(\w+)\s+from\s+[\"']([^\"']+)[\"'];?\s*$", re.M)
@@ -81,7 +95,7 @@ def _pascal(text: str) -> str:
 
 def component_name(node: Dict[str, Any], taken: Optional[set] = None) -> str:
     """React component name for a node: its `component` name when componentization named one,
-    else `<Type><IdSuffix>` so two cards on the same page cannot collide."""
+    else `<Type>` disambiguated with a counter so two cards on the same page cannot collide."""
     base = node.get("component") or _pascal(node.get("type") or "Component")
     base = _pascal(base)
     if not base[:1].isalpha():
@@ -96,12 +110,18 @@ def component_name(node: Dict[str, Any], taken: Optional[set] = None) -> str:
     return name
 
 
-APP_FILE = "App.jsx"
+def walk(root: Dict[str, Any]) -> Iterable[Tuple[Optional[str], Dict[str, Any]]]:
+    """(parent_id or None, node) in document order."""
+    stack: List[Tuple[Optional[str], Dict[str, Any]]] = [(None, root)]
+    while stack:
+        parent, node = stack.pop()
+        yield parent, node
+        for child in reversed(children_of(node)):
+            stack.append((node_id(node), child))
 
 
 def path_for(uid: str, name: str, root_uid: str) -> str:
-    """Where a generated component is written: the page shell is `App.jsx`, everything else lives
-    under `src/components/`. Kept in one place so imports and file paths cannot drift apart."""
+    """Where a generated component is written. One place, so imports and paths cannot drift."""
     return APP_FILE if uid == root_uid else f"{COMPONENTS_DIR}/{name}.jsx"
 
 
@@ -114,54 +134,129 @@ def import_path(from_file: str, to_name: str) -> str:
     return rel[: -len(".jsx")] if rel.endswith(".jsx") else rel
 
 
-def walk(root: Dict[str, Any]) -> Iterable[tuple]:
-    """(parent_id or None, node) in document order."""
-    stack = [(None, root)]
-    while stack:
-        parent, node = stack.pop()
-        yield parent, node
-        for child in reversed(children_of(node)):
-            stack.append((node_id(node), child))
+# --- what gets its own component ---------------------------------------------
+
+@dataclass
+class PlannedNode:
+    node: Dict[str, Any]
+    parent: Optional[str]
+    level: int
+    depth: int
 
 
-def depth_levels(root: Dict[str, Any]) -> List[List[tuple]]:
-    """Waves for a top-down traversal: level 0 is the root, level n is every node at depth n.
+def should_split(node: Dict[str, Any], uid: str, *, split_leaves: bool,
+                 max_depth: Optional[int], depth: int, component_ids: Iterable[str]) -> bool:
+    """A node gets its own component when it is structural, named, or explicitly requested."""
+    if max_depth is not None and depth > max_depth:
+        return False
+    if children_of(node):
+        return True
+    if uid in component_ids or node.get("repeated_pattern"):
+        return True
+    return split_leaves
 
-    Each entry is (parent_id, parent_node, node), so a wave can be dispatched without re-walking
-    the tree. Breadth-first, so a node is never scheduled before its parent.
+
+def plan_components(root: Dict[str, Any], *, split_leaves: bool = False,
+                    max_depth: Optional[int] = None,
+                    component_ids: Iterable[str] = ()) -> Tuple[Dict[str, PlannedNode], List[List[str]]]:
+    """Decide which nodes are generated separately, and group them into waves.
+
+    A node that is *not* split is written inline by its nearest split ancestor, so the plan and
+    the prompt always agree about who implements what.
     """
-    levels: List[List[tuple]] = [[(None, None, root)]]
-    current = [root]
-    while current:
-        nxt: List[tuple] = []
-        for parent in current:
-            for child in children_of(parent):
-                nxt.append((node_id(parent), parent, child))
-        if not nxt:
-            break
-        levels.append(nxt)
-        current = [n for _, _, n in nxt]
-    return levels
+    component_ids = set(component_ids)
+    planned: Dict[str, PlannedNode] = {}
+    waves: Dict[int, List[str]] = {}
+    queue: List[Tuple[Dict[str, Any], Optional[str], int, int]] = [(root, None, 0, 0)]
+    while queue:
+        node, parent, level, depth = queue.pop(0)
+        uid = node_id(node)
+        if should_split(node, uid, split_leaves=split_leaves, max_depth=max_depth,
+                        depth=depth, component_ids=component_ids):
+            planned[uid] = PlannedNode(node=node, parent=parent, level=level, depth=depth)
+            waves.setdefault(level, []).append(uid)
+            child_parent, child_level = uid, level + 1
+        else:
+            child_parent, child_level = parent, level
+        for child in children_of(node):
+            queue.append((child, child_parent, child_level, depth + 1))
+    return planned, [waves[l] for l in sorted(waves)]
+
+
+def prompt_node(node: Dict[str, Any], planned: Dict[str, PlannedNode]) -> Dict[str, Any]:
+    """The subtree to put in the prompt: children generated separately are reduced to the little
+    the shell needs to reference them, and children written inline keep their full subtree.
+
+    Without this the prompt contradicts itself — it says "do not implement your children" while
+    still showing their markup, which a 3B model resolves by implementing them anyway.
+    """
+    out = {k: v for k, v in node.items() if k != "children"}
+    kids: List[Dict[str, Any]] = []
+    for child in children_of(node):
+        uid = node_id(child)
+        if uid in planned:
+            shallow = {"id": uid, "type": child.get("type")}
+            if planned[uid].node.get("component_name"):
+                shallow["component_name"] = planned[uid].node["component_name"]
+            if child.get("component"):
+                shallow["component"] = child["component"]
+            if child.get("text"):
+                shallow["text"] = child["text"]
+            kids.append(shallow)
+        else:
+            kids.append(child)  # inlined: the shell writes it
+    if kids:
+        out["children"] = kids
+    return out
 
 
 # --- assembly -----------------------------------------------------------------
+
+def _import_block_end(lines: Sequence[str]) -> int:
+    """Index of the last line of the last import statement, or -1.
+
+    Scans to the end of multi-line imports:  import {\\n  useState,\\n} from "react";
+    Inserting after the first line of that block would break the file.
+    """
+    last = -1
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].lstrip()
+        if stripped.startswith("import "):
+            j = i
+            while j < len(lines) - 1:
+                line = lines[j].rstrip()
+                done = (line.endswith(";") and "from" in "".join(lines[i:j + 1])) or (
+                    _IMPORT_LINE.match(lines[j]) is not None)
+                if done:
+                    break
+                j += 1
+            last = j
+            i = j + 1
+        else:
+            i += 1
+    return last
+
 
 class FileAssemblyTool:
     """Fan-in: merge the children's generated code into the parent's file.
 
     `run()` is the ADK-ready surface (plain sync function over JSON-friendly values). It does
-    three things and nothing else, so it stays predictable on a 3B model's imperfect output:
-      1. ensure the parent file exports something (`add_export` only when missing);
-      2. add one import per referenced child, skipping imports the model already wrote;
-      3. report children the shell never referenced, so the caller can append them rather than
-         silently ship a page that drops a section.
+    four things and nothing else, so it stays predictable on a 3B model's imperfect output:
+      1. add one import per **successfully generated** child, after the last complete import
+         statement (multi-line imports included), skipping duplicates;
+      2. record children the shell never rendered (`unreferenced`) — an import is not usage;
+      3. ensure the file exports **its own** component (`export default CardsSection;`, never a
+         guess like `App`), because a wrong default export crashes the page at render;
+      4. never import a component whose generation failed.
     """
 
     name = "FileAssemblyTool"
 
     def run(self, parent: Dict[str, Any], parent_code: str, children: Sequence[Dict[str, Any]],
             child_code: Optional[Dict[str, str]] = None,
-            child_paths: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+            child_paths: Optional[Dict[str, str]] = None,
+            export_name: Optional[str] = None) -> Dict[str, Any]:
         child_code = child_code or {}
         child_paths = child_paths or {}
         assembled = parent_code if parent_code is not None else ""
@@ -175,12 +270,10 @@ class FileAssemblyTool:
             name = child.get("component_name") or component_name(child)
             if cid not in child_code:
                 continue  # failed child: nothing to import
-            if name not in assembled:
+            if not self._references(assembled, name):
                 missing.append(name)
             if name in present:
                 continue
-            # Without an explicit path map this is a sibling-relative import; the pipeline always
-            # passes real paths so App.jsx points into src/components/.
             target = child_paths.get(cid)
             if target:
                 spec = target if target.startswith(".") else "./" + target
@@ -193,22 +286,25 @@ class FileAssemblyTool:
             assembled = self._insert_imports(assembled, imports)
 
         if not _EXPORT_DEFAULT.search(assembled):
-            assembled = assembled.rstrip() + "\n\nexport default App;\n"
-            warnings.append("parent code had no `export default`; appended one")
+            own = export_name or parent.get("component_name") or component_name(parent)
+            assembled = assembled.rstrip() + f"\n\nexport default {own};\n"
+            warnings.append(f"parent code had no `export default`; appended `export default {own};`")
 
         return {"code": assembled, "imports": imports, "unreferenced": missing, "warnings": warnings}
 
     @staticmethod
+    def _references(code: str, name: str) -> bool:
+        """Word-boundary check: `Card` must not count as present because `CardList` appears."""
+        return re.search(rf"\b{re.escape(name)}\b", code) is not None
+
+    @staticmethod
     def _insert_imports(code: str, imports: Sequence[str]) -> str:
-        """Imports go after the last existing import, else at the top (after a leading comment)."""
+        """Imports go after the last complete import statement, else at the top."""
         lines = code.splitlines()
-        last_import = -1
-        for i, line in enumerate(lines):
-            if _IMPORT_LINE.match(line) or line.strip().startswith("import "):
-                last_import = i
+        last = _import_block_end(lines)
         block = list(imports)
-        if last_import >= 0:
-            return "\n".join(lines[:last_import + 1] + block + lines[last_import + 1:]) + "\n"
+        if last >= 0:
+            return "\n".join(lines[:last + 1] + block + lines[last + 1:]) + "\n"
         insert_at = 0
         while insert_at < len(lines) and lines[insert_at].lstrip().startswith(("//", "/*", "*")):
             insert_at += 1
@@ -258,10 +354,18 @@ def default_max_concurrency(env: Optional[Dict[str, str]] = None) -> int:
     return value
 
 
+async def _maybe_thread(fn: Callable[[Dict[str, Any]], Iterable[Any]], node: Dict[str, Any]) -> List[Any]:
+    """RAG retrieval embeds a query synchronously; run it off the loop so it does not stall the
+    other calls in the same wave."""
+    return list(await asyncio.to_thread(fn, node))
+
+
 async def generate_tree(root: Dict[str, Any], chat_for_role: ChatForRole, *,
                         rag_examples: Optional[Callable[[Dict[str, Any]], Iterable[Any]]] = None,
                         component_entries: Optional[Dict[str, Dict[str, Any]]] = None,
                         max_concurrency: Optional[int] = None,
+                        split_leaves: bool = False,
+                        max_depth: Optional[int] = None,
                         strict: bool = False,
                         state: Optional[Dict[str, Any]] = None,
                         on_event: Optional[Callable[[str, Dict[str, Any]], None]] = None) -> GenerationResult:
@@ -272,6 +376,9 @@ async def generate_tree(root: Dict[str, Any], chat_for_role: ChatForRole, *,
     component_entries: `{node_id: componentize_entry}` to generate a reusable component with its
                    props instead of a one-off section (ISSUE-029 output).
     max_concurrency: per-wave cap; defaults to `MIRROR_UI_CODEGEN_CONCURRENCY` or 3.
+    split_leaves:  give every leaf its own component too. Off by default: 23 calls for a login
+                   page instead of 8, for markup the parent could write in three lines.
+    max_depth:     stop splitting below this UIR depth; deeper nodes are inlined by their parent.
     strict:        raise on the first failing node instead of recording a placeholder.
     on_event:      called as `on_event("node_start"|"node_done"|"node_failed"|"wave_done", payload)`.
     """
@@ -280,34 +387,41 @@ async def generate_tree(root: Dict[str, Any], chat_for_role: ChatForRole, *,
         raise ValueError("max_concurrency must be >= 1")
     semaphore = asyncio.Semaphore(limit)
 
+    root = copy.deepcopy(root)  # never write into the caller's UIR (names are stored on nodes)
     result = GenerationResult()
     entries = component_entries or {}
-    taken: set = set()
     root_uid = node_id(root)
+
+    planned, waves = plan_components(
+        root, split_leaves=split_leaves, max_depth=max_depth,
+        component_ids=set(entries) | {uid for uid, _ in walk(root) if _.get("repeated_pattern")})
 
     # Names are assigned before any model call: the parent prompt lists its children by name, so
     # the shell can reference a component that does not exist yet.
-    for _, node in walk(root):
-        result.component_names[node_id(node)] = component_name(node, taken)
-        node.setdefault("component_name", result.component_names[node_id(node)])
+    taken: set = set()
+    for uid in [uid for wave in waves for uid in wave]:
+        node = planned[uid].node
+        planned[uid].node["component_name"] = component_name(node, taken)
+        result.component_names[uid] = planned[uid].node["component_name"]
 
     def emit(event: str, payload: Dict[str, Any]) -> None:
         if on_event:
             on_event(event, payload)
 
-    async def generate_one(parent_uid: Optional[str], node: Dict[str, Any]) -> None:
-        uid = node_id(node)
-        role = role_for(node, is_root=parent_uid is None)
-        parent_code = result.node_code.get(parent_uid) if parent_uid else None
-        examples = list(rag_examples(node)) if rag_examples else []
-        kids = [{"id": node_id(k), "type": k.get("type"), "text": k.get("text"),
-                 "component_name": result.component_names.get(node_id(k))}
-                for k in children_of(node)]
+    async def generate_one(uid: str) -> None:
+        item = planned[uid]
+        node = item.node
+        role = role_for(node, is_root=item.parent is None)
+        parent_code = result.node_code.get(item.parent) if item.parent else None
         async with semaphore:
-            emit("node_start", {"node_id": uid, "role": role, "parent_id": parent_uid})
+            emit("node_start", {"node_id": uid, "role": role, "parent_id": item.parent})
             try:
+                examples = await _maybe_thread(rag_examples, node) if rag_examples else []
+                kids = [{"id": node_id(c), "type": c.get("type"), "text": c.get("text"),
+                         "component_name": result.component_names[node_id(c)]}
+                        for c in children_of_split(node, planned)]
                 code = await generate_jsx_async(
-                    node, chat_for_role(role), parent_code=parent_code,
+                    prompt_node(node, planned), chat_for_role(role), parent_code=parent_code,
                     rag_examples=examples, component=entries.get(uid), children=kids)
             except Exception as exc:  # one bad child must not sink the page
                 result.failures[uid] = f"{type(exc).__name__}: {exc}"
@@ -316,35 +430,28 @@ async def generate_tree(root: Dict[str, Any], chat_for_role: ChatForRole, *,
                     raise
                 return
         result.node_code[uid] = code
-        result.parent_of[uid] = parent_uid
+        result.parent_of[uid] = item.parent
         emit("node_done", {"node_id": uid, "chars": len(code)})
 
-    assembly = FileAssemblyTool()
+    for index, wave in enumerate(waves):
+        await asyncio.gather(*(generate_one(uid) for uid in wave))
+        result.waves.append(list(wave))
 
-    for index, wave in enumerate(depth_levels(root)):
-        # The root has no siblings to fan out over; every later wave does.
-        await asyncio.gather(*(generate_one(puid, node) for puid, _, node in wave))
-        result.waves.append([node_id(n) for _, _, n in wave])
-
-        # Fan in: assemble each parent whose children were just generated, so the next wave's
-        # `parent_code` is the file as it will ship, not a shell with unresolved references.
-        for parent_uid in {p for p, _, _ in wave if p}:
+        # Fan in: assemble each parent whose children were just generated. The parent's own file is
+        # rewritten here, so the *next* wave reads a parent that already imports its children.
+        for parent_uid in {planned[uid].parent for uid in wave if planned[uid].parent}:
             if parent_uid not in result.node_code:
                 continue  # the parent failed: there is no file to fan the children into
-            parent = _find(root, parent_uid)
-            if parent is None:
-                continue
-            kids = children_of(parent)
-            child_code = {node_id(k): result.node_code[node_id(k)]
-                          for k in kids if node_id(k) in result.node_code}
+            parent = planned[parent_uid].node
+            kids = children_of_split(parent, planned)
+            child_code = {cid: result.node_code[cid] for cid in
+                          (node_id(k) for k in kids) if cid in result.node_code}
             parent_path = path_for(parent_uid, result.component_names[parent_uid], root_uid)
-            imports = {}
-            for k in kids:
-                kid_uid = node_id(k)
-                if kid_uid in result.node_code:
-                    imports[kid_uid] = import_path(parent_path, result.component_names[kid_uid])
-            out = assembly.run(parent, result.node_code.get(parent_uid, ""), kids, child_code,
-                               child_paths=imports)
+            specs = {cid: import_path(parent_path, result.component_names[cid])
+                     for cid in child_code}
+            out = FileAssemblyTool().run(parent, result.node_code.get(parent_uid, ""), kids,
+                                         child_code, child_paths=specs,
+                                         export_name=result.component_names[parent_uid])
             result.node_code[parent_uid] = out["code"]
             result.warnings.extend(f"{parent_uid}: {w}" for w in out["warnings"])
             if out["unreferenced"]:
@@ -352,45 +459,18 @@ async def generate_tree(root: Dict[str, Any], chat_for_role: ChatForRole, *,
                     f"{parent_uid}: generated shell never references {sorted(out['unreferenced'])}")
         emit("wave_done", {"level": index, "nodes": result.waves[-1]})
 
-    _collect_files(root, result)
+    _collect_files(root, planned, result)
     result.state(state)
     return result
 
 
-def _find(root: Dict[str, Any], uid: str) -> Optional[Dict[str, Any]]:
-    for _, node in walk(root):
-        if node_id(node) == uid:
-            return node
-    return None
+def children_of_split(node: Dict[str, Any], planned: Dict[str, PlannedNode]) -> List[Dict[str, Any]]:
+    """The node's direct children that get their own component (inline leaves excluded)."""
+    return [c for c in children_of(node) if node_id(c) in planned]
 
 
-def _imports_of(code: str) -> List[tuple]:
-    return [(name, spec) for name, spec in _IMPORT_LINE.findall(code or "")]
-
-
-def _resolve_spec(from_file: str, spec: str) -> str:
-    """`./CardA` imported from `src/components/Section.jsx` -> `src/components/CardA.jsx`."""
-    base = posixpath.dirname(from_file)
-    return posixpath.normpath(posixpath.join(base, spec)) + ".jsx"
-
-
-def reachable_files(app_file: str, files: Dict[str, str]) -> set:
-    """Everything `app_file` reaches through imports, transitively. Orphans are a bug: a
-    component nobody imports never renders, and the page silently loses a section."""
-    seen: set = set()
-    stack = [app_file]
-    while stack:
-        current = stack.pop()
-        if current in seen or current not in files:
-            continue
-        seen.add(current)
-        for _, spec in _imports_of(files[current]):
-            if spec.startswith("."):
-                stack.append(_resolve_spec(current, spec))
-    return seen
-
-
-def _collect_files(root: Dict[str, Any], result: GenerationResult) -> None:
+def _collect_files(root: Dict[str, Any], planned: Dict[str, PlannedNode],
+                   result: GenerationResult) -> None:
     """Map every generated component to a path, then make sure App.jsx reaches all of them."""
     root_uid = node_id(root)
     for uid, code in result.node_code.items():
@@ -422,3 +502,31 @@ def _collect_files(root: Dict[str, Any], result: GenerationResult) -> None:
             result.warnings.append(f"{path} has no `export default`")
 
     result.files[APP_FILE] = app
+
+
+# --- reachability -------------------------------------------------------------
+
+def _imports_of(code: str) -> List[Tuple[str, str]]:
+    return [(name, spec) for name, spec in _IMPORT_LINE.findall(code or "")]
+
+
+def _resolve_spec(from_file: str, spec: str) -> str:
+    """`./CardA` imported from `src/components/Section.jsx` -> `src/components/CardA.jsx`."""
+    base = posixpath.dirname(from_file)
+    return posixpath.normpath(posixpath.join(base, spec)) + ".jsx"
+
+
+def reachable_files(app_file: str, files: Dict[str, str]) -> set:
+    """Everything `app_file` reaches through imports, transitively. Orphans are a bug: a
+    component nobody imports never renders, and the page silently loses a section."""
+    seen: set = set()
+    stack = [app_file]
+    while stack:
+        current = stack.pop()
+        if current in seen or current not in files:
+            continue
+        seen.add(current)
+        for _, spec in _imports_of(files[current]):
+            if spec.startswith("."):
+                stack.append(_resolve_spec(current, spec))
+    return seen
