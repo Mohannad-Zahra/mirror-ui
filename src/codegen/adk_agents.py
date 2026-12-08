@@ -25,14 +25,15 @@ from src.codegen.componentization import verify_repeated_patterns
 from src.codegen.fanout import FileAssemblyTool, generate_tree
 from src.codegen.ingestion import UIRValidationError, ingest_ui_tree
 from src.codegen.rag.retrieval import rag_retrieval_tool as _rag_retrieval_function
-from src.codegen.syntax_gate import (STATUS_FIXED, STATUS_PASSED, STATUS_SYNTAX_FAILED,
-                                    validate_files)
+from src.codegen.syntax_gate import (STATUS_FIXED, STATUS_NEEDS_REPAIR, STATUS_PASSED,
+                                    STATUS_SYNTAX_FAILED, advance_status, validate_files)
 
 STATE_UI_TREE = "ui_tree"
 STATE_UI_TREE_PATH = "ui_tree_path"
 STATE_CODEGEN_FILES = "codegen_files"
 STATE_VALIDATION_STATUS = "validation_status"
 STATE_VALIDATION_ERRORS = "validation_errors"
+STATE_REPAIR_ATTEMPTS = "repair_attempts"
 
 
 class IngestionAgent(BaseAgent):
@@ -127,6 +128,11 @@ class JSXValidatorAgent(BaseAgent):
         again only burns tokens;
       * `needs_repair`           -> no escalate, so the next sub-agent (RepairAgent, ISSUE-036)
         gets a turn and the validator runs again on its output.
+
+    `repair_attempts` in session state is what makes `syntax_failed` reachable here: one
+    `validate_files` call can only ever report `needs_repair`, so without a counter a file the
+    model never fixes would keep the loop going until the `LoopAgent`'s own limit, and the last
+    status anyone sees would still be `needs_repair` (see `advance_status`).
     """
 
     name: str = "JSXValidatorAgent"
@@ -146,10 +152,16 @@ class JSXValidatorAgent(BaseAgent):
                         actions=EventActions(escalate=True))
             return
 
-        delta = {STATE_CODEGEN_FILES: outcome.files, STATE_VALIDATION_STATUS: outcome.status}
-        if outcome.needs_repair:
-            delta[STATE_VALIDATION_ERRORS] = {p: r.messages() for p, r in outcome.failing().items()}
-        terminal = outcome.status in (STATUS_PASSED, STATUS_FIXED, STATUS_SYNTAX_FAILED)
+        attempts = int(ctx.session.state.get(STATE_REPAIR_ATTEMPTS) or 0)
+        status, attempts = advance_status(outcome.status, attempts)
+
+        delta = {STATE_CODEGEN_FILES: outcome.files, STATE_VALIDATION_STATUS: status,
+                 STATE_REPAIR_ATTEMPTS: attempts}
+        if status == STATUS_NEEDS_REPAIR:
+            # Structured errors (line/col/code/message), not pre-formatted strings: the
+            # RepairAgent needs the position to point at the line and to stay inside the window.
+            delta[STATE_VALIDATION_ERRORS] = {p: r.errors for p, r in outcome.repairable().items()}
+        terminal = status in (STATUS_PASSED, STATUS_FIXED, STATUS_SYNTAX_FAILED)
         yield Event(author=self.name, actions=EventActions(state_delta=delta, escalate=terminal))
 
 

@@ -10,6 +10,7 @@ Two layers:
 
 import asyncio
 import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,7 @@ from src.codegen.syntax_gate import (AUTO_FIXABLE, DEFAULT_TOOL, FILE_AUTO_FIXED
                                     FILE_OK, FILE_REPAIRED, FILE_SYNTAX_FAILED, NEEDS_MODEL,
                                     STATUS_FIXED,
                                     STATUS_NEEDS_REPAIR, STATUS_PASSED, STATUS_SYNTAX_FAILED,
-                                    UNRECOVERABLE, classify_error, classify_file,
+                                    UNRECOVERABLE, advance_status, classify_error, classify_file,
                                     fix_attribute_commas, run_syntax_loop, validate_files)
 
 TOOLS_DIR = Path(__file__).parent.parent / "tools"
@@ -37,6 +38,11 @@ def run(coro):
 GOOD = 'export default function Ok(){ return <div className="p-4">hi</div>; }'
 TRAILING_COMMA = 'export default function A(){ return <div className="p-4", id="x">hi</div>; }'
 UNCLOSED = 'export default function B(){ return (<div><p>hi</div>); }'
+LESS_THAN = ('export default function Card({ width }) {\n'
+             '  const isSmall = width < 640;\n'
+             '  const sizes = [1, 2, 3];\n'
+             '  return <div className="p-4", id="x">{sizes[0]}</div>;\n'
+             '}')
 MULTILINE_COMMA = ('export default function M(){\n  return (\n    <div\n'
                    '      className="p-4",\n      id="x",\n    >hi</div>\n  );\n}')
 
@@ -67,6 +73,20 @@ def err(code, line=1, col=1, message="boom"):
     return {"line": line, "col": col, "code": code, "message": message}
 
 
+def error_at(source, offset, code="UnexpectedToken", message="Unexpected token"):
+    """The error Babel reports for a token at `offset`: `col` is 1-based and points **at** the
+    token (measured on @babel/parser 7.x, see `test_real_babel_points_its_error_at_the_comma`)."""
+    line = source.count("\n", 0, offset) + 1
+    col = offset - (source.rfind("\n", 0, offset) + 1) + 1
+    return {"line": line, "col": col, "code": code, "message": message}
+
+
+def attribute_comma_errors(source):
+    """One UnexpectedToken per comma that follows a quote or `}` — an attribute separator."""
+    return [error_at(source, i) for i, ch in enumerate(source)
+            if ch == "," and i and source[i - 1] in '"}']
+
+
 # --- classification ----------------------------------------------------------
 
 def test_missing_closing_tag_needs_the_model():
@@ -76,9 +96,39 @@ def test_missing_closing_tag_needs_the_model():
 
 
 def test_trailing_comma_in_props_is_auto_fixable():
-    """AC 2: Babel reports a generic UnexpectedToken, so the source decides."""
-    assert classify_error(err("UnexpectedToken"), TRAILING_COMMA) == AUTO_FIXABLE
-    assert classify_file([err("UnexpectedToken")], TRAILING_COMMA) == AUTO_FIXABLE
+    """AC 2: Babel reports a generic UnexpectedToken; the error's column is what decides."""
+    errors = attribute_comma_errors(TRAILING_COMMA)
+    assert errors
+    assert classify_error(errors[0], TRAILING_COMMA) == AUTO_FIXABLE
+    assert classify_file(errors, TRAILING_COMMA) == AUTO_FIXABLE
+
+
+def test_a_less_than_comparison_does_not_make_commas_fixable():
+    """The regression the review found: `<` is not a tag, and an array comma is not an attribute.
+
+    `const small = width < 640` used to open a "tag", so the commas of `[1, 2, 3]` looked like
+    attribute separators and were deleted — working code, corrupted by the auto-fix.
+    """
+    offset = LESS_THAN.index("[1, 2, 3]") + 2          # the first comma of the array
+    comma = error_at(LESS_THAN, offset)
+    assert LESS_THAN[offset] == ","
+    assert classify_error(comma, LESS_THAN) == NEEDS_MODEL
+    assert fix_attribute_commas(LESS_THAN, [comma]) == (LESS_THAN, 0)
+
+
+def test_only_the_reported_comma_is_removed():
+    fixed, removed = fix_attribute_commas(LESS_THAN, attribute_comma_errors(LESS_THAN))
+    assert removed == 1
+    assert "[1, 2, 3]" in fixed, "the array must survive the fix"
+    assert 'className="p-4" id="x"' in fixed
+
+
+def test_a_comma_inside_an_expression_container_is_never_removed():
+    source = 'export default function E(){ return <div data-x={f(1, 2)} y="1">x</div>; }'
+    offset = source.index("(1, 2)") + 2
+    assert source[offset] == ","
+    assert classify_error(error_at(source, offset), source) == NEEDS_MODEL
+    assert fix_attribute_commas(source, [error_at(source, offset)]) == (source, 0)
 
 
 def test_unexpected_token_without_an_attribute_comma_needs_the_model():
@@ -102,7 +152,9 @@ def test_unknown_codes_default_to_the_model():
 
 def test_object_literals_are_not_mistaken_for_attribute_commas():
     source = 'export default function O(){ const s={a:1,b:2}; return <div style={s} data={{c:3,d:4}}>x</div>; }'
-    assert classify_error(err("UnexpectedToken"), source) == NEEDS_MODEL
+    offset = source.index("{{c:3,d:4}}") + 5
+    assert source[offset] == ","
+    assert classify_error(error_at(source, offset), source) == NEEDS_MODEL
 
 
 # --- auto-fix ----------------------------------------------------------------
@@ -150,7 +202,7 @@ def test_auto_fix_is_applied_and_revalidated():
     """AC 2 end to end: the model is never asked, the file comes back valid."""
     # Babel keeps rejecting the file until the comma is gone, like the real parser.
     validator = FakeValidator(errors_for=lambda path, src: (
-        [err("UnexpectedToken", line=1, col=33)] if '",' in src else []))
+        attribute_comma_errors(src)))
     outcome = run(validate_files({"src/components/A.jsx": TRAILING_COMMA}, validator=validator))
 
     assert outcome.status == STATUS_FIXED
@@ -172,7 +224,7 @@ def test_needs_model_files_are_reported_with_their_errors():
 
 
 def test_autofix_can_be_disabled():
-    validator = FakeValidator({"a.jsx": [err("UnexpectedToken")]})
+    validator = FakeValidator({"a.jsx": attribute_comma_errors(TRAILING_COMMA)})
     outcome = run(validate_files({"a.jsx": TRAILING_COMMA}, validator=validator, autofix=False))
     assert outcome.files["a.jsx"] == TRAILING_COMMA
     assert outcome.status == STATUS_SYNTAX_FAILED
@@ -191,15 +243,11 @@ def test_repair_attempts_default_comes_from_config():
 
 def test_per_file_status_vocabulary():
     """ok | auto_fixed | repaired | syntax_failed | missing — the words the backlog uses."""
-    validator = FakeValidator({"b.jsx": [err("MissingClosingTagElement")],
-                               "m.jsx": [err("FileReadError", 0, 0)],
-                               "c.jsx": [err("UnexpectedToken")]},
-                              errors_for=None)
     validator = FakeValidator(errors_for=lambda path, src: {
         "a.jsx": [],
         "b.jsx": [err("MissingClosingTagElement")],
         "m.jsx": [err("FileReadError", 0, 0)],
-        "c.jsx": [] if '",' not in src else [err("UnexpectedToken")],
+        "c.jsx": attribute_comma_errors(src),
     }.get(path, []))
     outcome = run(validate_files({"a.jsx": GOOD, "b.jsx": UNCLOSED, "c.jsx": TRAILING_COMMA,
                                   "m.jsx": GOOD}, validator=validator))
@@ -224,6 +272,82 @@ def test_a_repaired_file_is_marked_repaired():
 def test_max_rounds_is_validated():
     with pytest.raises(ValueError):
         run(validate_files({"a.jsx": GOOD}, validator=FakeValidator({}), max_rounds=0))
+
+
+# --- what reaches the RepairAgent --------------------------------------------
+
+def test_a_missing_file_never_reaches_the_repair_payload():
+    """`FileReadError` has no source: `code: ""` would make the model invent a whole component."""
+    validator = FakeValidator(errors_for=lambda path, src: {
+        "b.jsx": [err("MissingClosingTagElement", 1, 30)],
+        "m.jsx": [err("FileReadError", 0, 0)],
+    }.get(path, []))
+    outcome = run(validate_files({"b.jsx": UNCLOSED, "m.jsx": GOOD}, validator=validator))
+
+    assert set(outcome.failing()) == {"b.jsx", "m.jsx"}, "both still need accounting for"
+    payload = outcome.repair_payload()
+    assert set(payload) == {"b.jsx"}
+    assert all(entry["code"] for entry in payload.values())
+
+
+def test_a_loop_with_only_missing_files_ends_without_calling_repair():
+    calls = []
+
+    async def repair(payload):
+        calls.append(payload)
+        return {}
+
+    validator = FakeValidator(errors_for=lambda path, src: [err("FileReadError", 0, 0)])
+    outcome = run(run_syntax_loop({"m.jsx": GOOD}, repair, validator=validator))
+
+    assert calls == [], "an empty payload must not be sent to the model"
+    assert outcome.status == STATUS_SYNTAX_FAILED
+
+
+def test_validate_rounds_and_repair_rounds_are_counted_apart():
+    """`rounds` belongs to `validate_files`; a repair pass must not pretend to be one."""
+    async def repair(payload):
+        return {path: GOOD for path in payload}
+
+    validator = FakeValidator(errors_for=lambda path, src: (
+        [] if src == GOOD else [err("MissingClosingTagElement")]))
+    outcome = run(run_syntax_loop({"b.jsx": UNCLOSED}, repair, validator=validator))
+
+    assert outcome.status == STATUS_PASSED
+    assert outcome.rounds == 1, "one validate->fix pass per validate_files call"
+    assert outcome.repair_rounds == 1
+    assert "repair_rounds=1" in outcome.summary()
+
+
+def test_repair_rounds_count_every_attempt():
+    """A `validate_files` call creates a new outcome, so the count has to survive the loop."""
+    attempts = []
+
+    async def repair(payload):
+        attempts.append(1)
+        return {}          # never helps
+
+    validator = FakeValidator(errors_for=lambda path, src: [err("MissingClosingTagElement")])
+    outcome = run(run_syntax_loop({"b.jsx": UNCLOSED}, repair, validator=validator))
+
+    assert len(attempts) == MAX_REPAIR_ATTEMPTS
+    assert outcome.repair_rounds == MAX_REPAIR_ATTEMPTS
+    assert outcome.status == STATUS_SYNTAX_FAILED
+
+
+def test_the_adk_counter_makes_needs_repair_terminal_at_max_attempts():
+    """AC 4 has to hold inside ADK too: `validate_files` alone can only ever say `needs_repair`."""
+    status, attempts = STATUS_NEEDS_REPAIR, 0
+    for _ in range(MAX_REPAIR_ATTEMPTS - 1):
+        status, attempts = advance_status(status, attempts)
+        assert status == STATUS_NEEDS_REPAIR
+    status, attempts = advance_status(status, attempts)
+    assert (status, attempts) == (STATUS_SYNTAX_FAILED, MAX_REPAIR_ATTEMPTS)
+
+
+def test_a_passing_pass_resets_the_adk_counter():
+    assert advance_status(STATUS_PASSED, 2) == (STATUS_PASSED, 0)
+    assert advance_status(STATUS_FIXED, 2) == (STATUS_FIXED, 0)
 
 
 # --- the loop (AC 4) ---------------------------------------------------------
@@ -285,6 +409,37 @@ def test_real_babel_classifies_an_unclosed_tag_as_needs_model():
     outcome = run(validate_files({"src/components/B.jsx": UNCLOSED}))
     assert outcome.status == STATUS_NEEDS_REPAIR
     assert outcome.reports["src/components/B.jsx"].classification == NEEDS_MODEL
+
+
+@needs_babel
+def test_real_babel_points_its_error_at_the_comma():
+    """The fix depends on Babel's column convention, so pin it against the real parser."""
+    import json
+    import subprocess
+
+    source = TRAILING_COMMA
+    with tempfile.TemporaryDirectory() as tmp:
+        target = Path(tmp) / "a.jsx"
+        target.write_text(source, encoding="utf-8")
+        proc = subprocess.run([NODE, str(DEFAULT_TOOL)], cwd=tmp,
+                              input=json.dumps({"files": ["a.jsx"]}),
+                              capture_output=True, text=True)
+        errors = json.loads(proc.stdout)["results"][0]["errors"]
+    assert len(errors) == 1, errors
+    error = errors[0]
+    assert error["code"] == "UnexpectedToken"
+    line = source.splitlines()[error["line"] - 1]
+    assert line[error["col"] - 1] == ",", f"col must point at the comma, got {line[error['col'] - 1]!r}"
+
+
+@needs_babel
+def test_real_babel_keeps_an_array_next_to_a_less_than_comparison():
+    """Review regression, end to end: the fix must not touch `[1, 2, 3]` next to `width < 640`."""
+    outcome = run(validate_files({"src/components/Card.jsx": LESS_THAN}))
+    assert outcome.status == STATUS_FIXED, outcome.summary()
+    fixed = outcome.files["src/components/Card.jsx"]
+    assert "const sizes = [1, 2, 3];" in fixed
+    assert 'className="p-4" id="x"' in fixed
 
 
 @needs_babel
