@@ -7,6 +7,7 @@ rag_retrieval_tool   ISSUE-031: FunctionTool around the retrieval function.
 CodeGenFanOutAgent   ISSUE-034: fans the UIR tree out to CodeGenAgent calls, wave by wave.
 file_assembly_tool   ISSUE-034: FunctionTool around FileAssemblyTool.run (fan-in).
 JSXValidatorAgent    ISSUE-035: syntax gate + auto-fix; escalates when the loop can stop.
+RepairAgent          ISSUE-036: asks the model to fix the listed errors only.
 
 The fan-out scheduling, assembly and state bookkeeping live in `src.codegen.fanout` as plain,
 tested Python; the class below is only the ADK shell around it. That split matters here: ADK's
@@ -15,7 +16,7 @@ on it. `requirements-codegen.txt` pins `google-adk<2` for the same reason.
 """
 
 import json
-from typing import AsyncGenerator, Optional
+from typing import Any, AsyncGenerator, Dict, Optional
 
 from google.adk.agents import BaseAgent
 from google.adk.events import Event, EventActions
@@ -25,6 +26,7 @@ from src.codegen.componentization import verify_repeated_patterns
 from src.codegen.fanout import FileAssemblyTool, generate_tree
 from src.codegen.ingestion import UIRValidationError, ingest_ui_tree
 from src.codegen.rag.retrieval import rag_retrieval_tool as _rag_retrieval_function
+from src.codegen.repair import make_repair
 from src.codegen.syntax_gate import (STATUS_FIXED, STATUS_NEEDS_REPAIR, STATUS_PASSED,
                                     STATUS_SYNTAX_FAILED, advance_status, validate_files)
 
@@ -163,6 +165,48 @@ class JSXValidatorAgent(BaseAgent):
             delta[STATE_VALIDATION_ERRORS] = {p: r.errors for p, r in outcome.repairable().items()}
         terminal = status in (STATUS_PASSED, STATUS_FIXED, STATUS_SYNTAX_FAILED)
         yield Event(author=self.name, actions=EventActions(state_delta=delta, escalate=terminal))
+
+
+class RepairAgent(BaseAgent):
+    """Repairs the files `JSXValidatorAgent` classified as `needs_repair`.
+
+    Reads `validation_errors` (the exact Babel errors, written by the validator) and
+    `codegen_files`, asks the model to fix only those errors through the `repair` routing role
+    (ISSUE-032: the 7B on benchmark, the 3B on laptop), and writes the accepted repairs back.
+    Rejections are recorded rather than applied: a repair that rewrites the component is not used,
+    and the validator decides on the next iteration whether the attempts are exhausted.
+
+    Built with `build_repair_agent(chat_for_role)` — ADK constructs agents from the class, so the
+    model seam cannot be a pydantic field holding a callable.
+    """
+
+    name: str = "RepairAgent"
+    description: str = "Fixes the Babel errors the syntax gate reported, without rewriting the file."
+
+    _chat_for_role = None
+
+    async def _run_async_impl(self, ctx) -> AsyncGenerator[Event, None]:
+        files = ctx.session.state.get(STATE_CODEGEN_FILES) or {}
+        errors = ctx.session.state.get(STATE_VALIDATION_ERRORS) or {}
+        if not errors:
+            yield Event(author=self.name, actions=EventActions(escalate=True))
+            return
+        payload = {path: {"code": files.get(path, ""), "errors": errs}
+                   for path, errs in errors.items() if path in files}
+        repair = make_repair(type(self)._chat_for_role)
+        try:
+            fixed = await repair(payload)
+        except Exception as e:
+            yield Event(author=self.name, error_code="REPAIR_FAILED", error_message=str(e),
+                        actions=EventActions(escalate=True))
+            return
+        delta: Dict[str, Any] = {"codegen_files": dict(files, **fixed)} if fixed else {}
+        yield Event(author=self.name, actions=EventActions(state_delta=delta))
+
+
+def build_repair_agent(chat_for_role, *, name: str = "RepairAgent"):
+    """`chat_for_role` is `role -> async (messages) -> str`, e.g. `chat_for(router, role)`."""
+    return type(name, (RepairAgent,), {"_chat_for_role": staticmethod(chat_for_role)})
 
 
 file_assembly_tool = FunctionTool(func=FileAssemblyTool().run)
