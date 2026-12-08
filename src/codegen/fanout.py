@@ -76,11 +76,15 @@ _EXPORT_DEFAULT_BARE = re.compile(r"^\s*export\s+default\s+([A-Za-z_$][\w$]*)\s*
 _DECLARATION_KEYWORDS = ("function", "class", "async")
 # A component declaration the file may use instead of the name we asked for: PascalCase for
 # `function TopNav(...)` and `const SiteHeader = (...)`, per React convention.
+# `export const TopNav = ...` / `export function TopNav() {}` are named *exports*: the declaration
+# still exists, so the default export may point at it. The `export` prefix is optional because the
+# model writes both forms.
 _COMPONENT_DECL = re.compile(
-    r"^\s*(?:async\s+)?(?:function\s+([A-Z]\w*)|(?:const|let|var)\s+([A-Z]\w*)\s*=|class\s+([A-Z]\w*))",
-    re.M)
+    r"^\s*(?:export\s+)?(?:async\s+)?"
+    r"(?:function\s+([A-Z]\w*)|(?:const|let|var)\s+([A-Z]\w*)\s*=|class\s+([A-Z]\w*))", re.M)
 _ANY_DECL = re.compile(
-    r"^\s*(?:async\s+)?(?:function\s+([A-Za-z_$][\w$]*)|class\s+([A-Za-z_$][\w$]*))", re.M)
+    r"^\s*(?:export\s+)?(?:async\s+)?"
+    r"(?:function\s+([A-Za-z_$][\w$]*)|class\s+([A-Za-z_$][\w$]*))", re.M)
 _PASCAL_SPLIT = re.compile(r"[^A-Za-z0-9]+")
 
 ChatForRole = Callable[[str], Callable[[List[Dict[str, str]]], Awaitable[str]]]
@@ -254,7 +258,8 @@ def _import_block_end(lines: Sequence[str]) -> int:
 
 
 def _is_declared(code: str, name: str) -> bool:
-    pattern = (r"^\s*(?:async\s+)?(?:function|class|const|let|var)\s+" + re.escape(name) + r"\b")
+    pattern = (r"^\s*(?:export\s+)?(?:async\s+)?(?:function|class|const|let|var)\s+"
+               + re.escape(name) + r"\b")
     return re.search(pattern, code, re.M) is not None
 
 
