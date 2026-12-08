@@ -1,0 +1,388 @@
+{
+  "elements": [
+    {
+      "id": "navbar_0",
+      "type": "navbar",
+      "bounds": {
+        "x": 0.0,
+        "y": 0.0,
+        "w": 1280.0,
+        "h": 80.0
+      },
+      "style_hints": {
+        "background": "#0F172A",
+        "border": null,
+        "rounded": null,
+        "shadow": null
+      }
+    },
+    {
+      "id": "cards_row",
+      "type": "section",
+      "bounds": {
+        "x": 48.0,
+        "y": 176.0,
+        "w": 1184.0,
+        "h": 448.0
+      },
+      "style_hints": {
+        "background": null,
+        "border": null,
+        "rounded": null,
+        "shadow": null
+      }
+    },
+    {
+      "id": "card_0",
+      "type": "container",
+      "bounds": {
+        "x": 80.0,
+        "y": 192.0,
+        "w": 320.0,
+        "h": 416.0
+      },
+      "style_hints": {
+        "background": "#FFFFFF",
+        "border": "1px solid #CBD5E1",
+        "rounded": "md",
+        "shadow": null
+      }
+    },
+    {
+      "id": "img_0",
+      "type": "image",
+      "bounds": {
+        "x": 100.0,
+        "y": 212.0,
+        "w": 280.0,
+        "h": 160.0
+      },
+      "style_hints": {
+        "background": "#3B82F6",
+        "border": null,
+        "rounded": null,
+        "shadow": null
+      }
+    },
+    {
+      "id": "title_0",
+      "type": "text_block",
+      "bounds": {
+        "x": 100.0,
+        "y": 388.0,
+        "w": 160.0,
+        "h": 25.6
+      },
+      "style_hints": {
+        "background": null,
+        "border": null,
+        "rounded": null,
+        "shadow": null
+      }
+    },
+    {
+      "id": "price_0",
+      "type": "text_block",
+      "bounds": {
+        "x": 100.0,
+        "y": 436.0,
+        "w": 128.0,
+        "h": 22.400000000000002
+      },
+      "style_hints": {
+        "background": null,
+        "border": null,
+        "rounded": null,
+        "shadow": null
+      }
+    },
+    {
+      "id": "btn_0",
+      "type": "button",
+      "bounds": {
+        "x": 100.0,
+        "y": 512.0,
+        "w": 280.0,
+        "h": 60.0
+      },
+      "style_hints": {
+        "background": "#2563EB",
+        "border": null,
+        "rounded": "md",
+        "shadow": null
+      }
+    },
+    {
+      "id": "card_1",
+      "type": "container",
+      "bounds": {
+        "x": 464.0,
+        "y": 192.0,
+        "w": 320.0,
+        "h": 416.0
+      },
+      "style_hints": {
+        "background": "#FFFFFF",
+        "border": "1px solid #CBD5E1",
+        "rounded": "md",
+        "shadow": null
+      }
+    },
+    {
+      "id": "img_1",
+      "type": "image",
+      "bounds": {
+        "x": 484.0,
+        "y": 212.0,
+        "w": 280.0,
+        "h": 160.0
+      },
+      "style_hints": {
+        "background": "#3B82F6",
+        "border": null,
+        "rounded": null,
+        "shadow": null
+      }
+    },
+    {
+      "id": "title_1",
+      "type": "text_block",
+      "bounds": {
+        "x": 484.0,
+        "y": 388.0,
+        "w": 160.0,
+        "h": 25.6
+      },
+      "style_hints": {
+        "background": null,
+        "border": null,
+        "rounded": null,
+        "shadow": null
+      }
+    },
+    {
+      "id": "price_1",
+      "type": "text_block",
+      "bounds": {
+        "x": 484.0,
+        "y": 436.0,
+        "w": 128.0,
+        "h": 22.400000000000002
+      },
+      "style_hints": {
+        "background": null,
+        "border": null,
+        "rounded": null,
+        "shadow": null
+      }
+    },
+    {
+      "id": "btn_1",
+      "type": "button",
+      "bounds": {
+        "x": 484.0,
+        "y": 512.0,
+        "w": 280.0,
+        "h": 60.0
+      },
+      "style_hints": {
+        "background": "#2563EB",
+        "border": null,
+        "rounded": "md",
+        "shadow": null
+      }
+    },
+    {
+      "id": "card_2",
+      "type": "container",
+      "bounds": {
+        "x": 848.0,
+        "y": 192.0,
+        "w": 320.0,
+        "h": 416.0
+      },
+      "style_hints": {
+        "background": "#FFFFFF",
+        "border": "1px solid #CBD5E1",
+        "rounded": "md",
+        "shadow": null
+      }
+    },
+    {
+      "id": "img_2",
+      "type": "image",
+      "bounds": {
+        "x": 868.0,
+        "y": 212.0,
+        "w": 280.0,
+        "h": 160.0
+      },
+      "style_hints": {
+        "background": "#3B82F6",
+        "border": null,
+        "rounded": null,
+        "shadow": null
+      }
+    },
+    {
+      "id": "title_2",
+      "type": "text_block",
+      "bounds": {
+        "x": 868.0,
+        "y": 388.0,
+        "w": 160.0,
+        "h": 25.6
+      },
+      "style_hints": {
+        "background": null,
+        "border": null,
+        "rounded": null,
+        "shadow": null
+      }
+    },
+    {
+      "id": "price_2",
+      "type": "text_block",
+      "bounds": {
+        "x": 868.0,
+        "y": 436.0,
+        "w": 128.0,
+        "h": 22.400000000000002
+      },
+      "style_hints": {
+        "background": null,
+        "border": null,
+        "rounded": null,
+        "shadow": null
+      }
+    },
+    {
+      "id": "btn_2",
+      "type": "button",
+      "bounds": {
+        "x": 868.0,
+        "y": 512.0,
+        "w": 280.0,
+        "h": 60.0
+      },
+      "style_hints": {
+        "background": "#2563EB",
+        "border": null,
+        "rounded": "md",
+        "shadow": null
+      }
+    }
+  ],
+  "ocr_regions": [
+    {
+      "text": "MirrorUI",
+      "bounds": {
+        "x": 36.0,
+        "y": 28.0,
+        "w": 96.0,
+        "h": 24.0
+      },
+      "confidence": 0.99
+    },
+    {
+      "text": "Featured Plans",
+      "bounds": {
+        "x": 60.0,
+        "y": 124.0,
+        "w": 176.0,
+        "h": 28.8
+      },
+      "confidence": 0.98
+    },
+    {
+      "text": "Starter",
+      "bounds": {
+        "x": 104.0,
+        "y": 390.40000000000003,
+        "w": 96.0,
+        "h": 19.200000000000003
+      },
+      "confidence": 0.99
+    },
+    {
+      "text": "$9/mo",
+      "bounds": {
+        "x": 104.0,
+        "y": 438.40000000000003,
+        "w": 80.0,
+        "h": 17.6
+      },
+      "confidence": 0.99
+    },
+    {
+      "text": "Choose Starter",
+      "bounds": {
+        "x": 172.0,
+        "y": 532.0,
+        "w": 144.0,
+        "h": 20.8
+      },
+      "confidence": 0.99
+    },
+    {
+      "text": "Pro",
+      "bounds": {
+        "x": 488.0,
+        "y": 390.40000000000003,
+        "w": 96.0,
+        "h": 19.200000000000003
+      },
+      "confidence": 0.99
+    },
+    {
+      "text": "$29/mo",
+      "bounds": {
+        "x": 488.0,
+        "y": 438.40000000000003,
+        "w": 80.0,
+        "h": 17.6
+      },
+      "confidence": 0.99
+    },
+    {
+      "text": "Choose Pro",
+      "bounds": {
+        "x": 556.0,
+        "y": 532.0,
+        "w": 144.0,
+        "h": 20.8
+      },
+      "confidence": 0.99
+    },
+    {
+      "text": "Team",
+      "bounds": {
+        "x": 872.0,
+        "y": 390.40000000000003,
+        "w": 96.0,
+        "h": 19.200000000000003
+      },
+      "confidence": 0.99
+    },
+    {
+      "text": "$79/mo",
+      "bounds": {
+        "x": 872.0,
+        "y": 438.40000000000003,
+        "w": 80.0,
+        "h": 17.6
+      },
+      "confidence": 0.99
+    },
+    {
+      "text": "Choose Team",
+      "bounds": {
+        "x": 940.0,
+        "y": 532.0,
+        "w": 144.0,
+        "h": 20.8
+      },
+      "confidence": 0.99
+    }
+  ]
+}

@@ -15,6 +15,10 @@ from PIL import Image, ImageDraw, ImageFont
 from src.vision.stage1_preprocessing import preprocess_image
 from src.vision.stage2a_vlm import infer_elements, Qwen2VLInference
 from src.vision.stage2b_ocr import extract_text_regions
+from src.vision.stage3_fusion import orphans_to_text_blocks, run_stage3
+from src.vision.stage4_containment import build_containment_tree
+from src.vision.stage5_layout import annotate_layout
+from src.vision.stage6_patterns import detect_patterns
 from src.common.types import Stage1Result, Stage2AResult, TextRegion
 
 
@@ -139,8 +143,9 @@ def run_pipeline(
         ocr_future = pool.submit(run_stage2b, image_path, ocr_engine) if run_ocr else None
         stage2_res = vlm_future.result()
         if ocr_future is not None:
-            _, stage2b_dict = ocr_future.result()
+            ocr_regions, stage2b_dict = ocr_future.result()
         else:
+            ocr_regions = []
             stage2b_dict = {
                 "status": "skipped", "error_message": None, "region_count": 0, "text_regions": []
             }
@@ -160,12 +165,20 @@ def run_pipeline(
         debug_path = os.path.join(output_dir, f"{base_name}_debug_overlay.png")
         draw_debug_overlay(stage1_res.normalized_image_path, stage2_res, debug_path)
 
+    # Stages 3-6: Spatial fusion -> Containment tree -> Layout -> Pattern detection
+    enriched, orphans = run_stage3(stage2_res, ocr_regions)
+    orphan_blocks = orphans_to_text_blocks(orphans, taken_ids=[e.id for e in enriched])
+    uir_root = build_containment_tree([*enriched, *orphan_blocks], stage1_res.normalized_size)
+    annotate_layout(uir_root)
+    detect_patterns(uir_root)
+
     # Package output payload
     combined_output = {
         "source_file": input_file_path,
         "stage1_preprocessing": stage1_res.to_dict(),
         "stage2a_vlm_elements": stage2_res.to_dict(),
-        "stage2b_ocr_text_regions": stage2b_dict
+        "stage2b_ocr_text_regions": stage2b_dict,
+        "uir_tree": uir_root.to_dict(),
     }
 
     # Save output JSON

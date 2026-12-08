@@ -90,3 +90,26 @@ def test_subtree_hash_tool_agrees_with_zero_discrepancies():
     report = verify_repeated_patterns(doc)
     assert report["discrepancies"] == []
     assert len(report["groups"]) == 1
+
+
+def test_single_card_child_is_not_flagged_repeated():
+    only_card = _card(1, "Buy")
+    root = _node("root", "container", children=[only_card])
+    detect_patterns(root)
+    assert only_card.repeated_pattern is None
+
+
+def test_nested_repeated_sections_containing_repeated_cards():
+    sec1 = _node("sec1", "section", children=[_card(1, "A"), _card(2, "B")])
+    sec2 = _node("sec2", "section", children=[_card(3, "C"), _card(4, "D")])
+    root = _node("root", "container", children=[sec1, sec2])
+
+    detect_patterns(root)
+
+    assert sec1.repeated_pattern is not None
+    assert sec1.repeated_pattern.instance_count == 2
+    assert sec1.repeated_pattern.suggested_component_name == "Section"
+    for c in (*sec1.children, *sec2.children):
+        assert c.repeated_pattern is not None
+        assert c.repeated_pattern.instance_count == 2
+        assert c.repeated_pattern.suggested_component_name == "Card"
