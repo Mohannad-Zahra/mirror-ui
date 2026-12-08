@@ -21,6 +21,11 @@ USE_4BIT_QUANTIZATION = True
 # Maximum number of retries if the VLM returns invalid JSON
 MAX_PARSE_RETRIES = 2
 
+# ISSUE-035/036: how many times loop #1 hands a file to the RepairAgent before giving up and
+# reporting status="syntax_failed". Three attempts is the backlog's number; a fourth only burns
+# tokens on a file the model has already failed to fix twice.
+MAX_REPAIR_ATTEMPTS = 3
+
 # Strict UI Element Type Vocabulary (26 types, synced with docs/schemas/ui_tree.schema.json)
 UI_TYPE_VOCABULARY = [
     "container",
