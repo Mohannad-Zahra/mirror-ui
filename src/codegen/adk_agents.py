@@ -6,6 +6,7 @@ subtree_hash_tool    ISSUE-029: FunctionTool around verify_repeated_patterns.
 rag_retrieval_tool   ISSUE-031: FunctionTool around the retrieval function.
 CodeGenFanOutAgent   ISSUE-034: fans the UIR tree out to CodeGenAgent calls, wave by wave.
 file_assembly_tool   ISSUE-034: FunctionTool around FileAssemblyTool.run (fan-in).
+JSXValidatorAgent    ISSUE-035: syntax gate + auto-fix; escalates when the loop can stop.
 
 The fan-out scheduling, assembly and state bookkeeping live in `src.codegen.fanout` as plain,
 tested Python; the class below is only the ADK shell around it. That split matters here: ADK's
@@ -24,10 +25,14 @@ from src.codegen.componentization import verify_repeated_patterns
 from src.codegen.fanout import FileAssemblyTool, generate_tree
 from src.codegen.ingestion import UIRValidationError, ingest_ui_tree
 from src.codegen.rag.retrieval import rag_retrieval_tool as _rag_retrieval_function
+from src.codegen.syntax_gate import (STATUS_FIXED, STATUS_PASSED, STATUS_SYNTAX_FAILED,
+                                    validate_files)
 
 STATE_UI_TREE = "ui_tree"
 STATE_UI_TREE_PATH = "ui_tree_path"
 STATE_CODEGEN_FILES = "codegen_files"
+STATE_VALIDATION_STATUS = "validation_status"
+STATE_VALIDATION_ERRORS = "validation_errors"
 
 
 class IngestionAgent(BaseAgent):
@@ -110,6 +115,42 @@ def build_codegen_fan_out(chat_for_role, *, name: str = "CodeGenFanOutAgent",
         "strict": strict,
     })
     return bound
+
+
+class JSXValidatorAgent(BaseAgent):
+    """Runs the Babel gate over `codegen_files` from session state, applies the auto-fixes it can,
+    and records `validation_status`.
+
+    Loop semantics (ADK `LoopAgent` runs its sub-agents in order each iteration):
+      * `passed` / `auto_fixed`  -> escalate, the loop is done with a valid page;
+      * `syntax_failed`          -> escalate too: every repair attempt already failed, looping
+        again only burns tokens;
+      * `needs_repair`           -> no escalate, so the next sub-agent (RepairAgent, ISSUE-036)
+        gets a turn and the validator runs again on its output.
+    """
+
+    name: str = "JSXValidatorAgent"
+    description: str = "Validates generated JSX with Babel, auto-fixes what a string edit can fix."
+
+    async def _run_async_impl(self, ctx) -> AsyncGenerator[Event, None]:
+        files = ctx.session.state.get(STATE_CODEGEN_FILES) or {}
+        if not files:
+            yield Event(author=self.name, error_code="NO_FILES_TO_VALIDATE",
+                        error_message="session state has no 'codegen_files'; run CodeGenFanOutAgent first",
+                        actions=EventActions(escalate=True))
+            return
+        try:
+            outcome = await validate_files(files)
+        except Exception as e:  # the gate itself failed: never report a clean page on a crash
+            yield Event(author=self.name, error_code="VALIDATION_FAILED", error_message=str(e),
+                        actions=EventActions(escalate=True))
+            return
+
+        delta = {STATE_CODEGEN_FILES: outcome.files, STATE_VALIDATION_STATUS: outcome.status}
+        if outcome.needs_repair:
+            delta[STATE_VALIDATION_ERRORS] = {p: r.messages() for p, r in outcome.failing().items()}
+        terminal = outcome.status in (STATUS_PASSED, STATUS_FIXED, STATUS_SYNTAX_FAILED)
+        yield Event(author=self.name, actions=EventActions(state_delta=delta, escalate=terminal))
 
 
 file_assembly_tool = FunctionTool(func=FileAssemblyTool().run)
