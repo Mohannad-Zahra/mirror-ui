@@ -17,8 +17,9 @@ from pathlib import Path
 import pytest
 
 from src.codegen.repair import (DEFAULT_MAX_CHANGED_RATIO, REPAIR_ROLE, build_repair_prompt,
-                                changed_line_numbers, changed_ratio, error_window, make_repair,
-                                number_lines, repair_file, strip_line_numbers)
+                                change_allowance, changed_extent, changed_line_numbers,
+                                changed_ratio, error_window, make_repair, number_lines,
+                                repair_file, strip_line_numbers)
 from src.codegen.syntax_gate import STATUS_PASSED, STATUS_SYNTAX_FAILED, run_syntax_loop, validate_files
 
 TOOLS_DIR = Path(__file__).parent.parent / "tools"
@@ -120,8 +121,40 @@ def test_a_rewrite_is_rejected_before_it_reaches_the_validator():
 def test_the_ratio_limit_is_configurable():
     reply = BROKEN.replace("expensive", "cheap")
     strict = run(repair_file("a.jsx", BROKEN, ERRORS, FakeChat(reply).chat_for_role(REPAIR_ROLE),
-                             max_changed_ratio=0.0))
+                             max_changed_ratio=0.0, min_changed_lines=0))
     assert strict.rejected
+
+
+def test_a_correct_fix_on_a_tiny_component_is_accepted():
+    """Fan-out produces 3-6 line leaf components: one changed line is already 33% there."""
+    tiny = ('export default function A() {\n'
+            '  return <div></span>;\n'          # the tag the model has to fix
+            '}')
+    fixed = tiny.replace("</span>", "</div>")
+    extent, allowed, ratio = change_allowance(tiny, fixed)
+    assert (extent, allowed) == (1, 3)
+    assert ratio > 0.30, "the percentage alone would have rejected this"
+
+    outcome = run(repair_file("a.jsx", tiny, [{"line": 2, "col": 10,
+                                               "code": "MissingClosingTagElement",
+                                               "message": "Expected closing tag"}],
+                              FakeChat(fixed).chat_for_role(REPAIR_ROLE)))
+    assert outcome.accepted, outcome.reason
+    assert outcome.changed_extent == 1
+
+
+def test_appending_a_whole_block_is_not_a_small_repair():
+    """An insertion used to count as one line, so pasted code sailed under the limit."""
+    extra = "\n".join(f"  const v{i} = {i};" for i in range(12))
+    bloated = BROKEN.replace("  return (", f"{extra}\n  return (")
+    assert changed_line_numbers(BROKEN, bloated) == [2], "one original line for the window"
+    assert changed_extent(BROKEN, bloated) == 12
+    assert changed_ratio(BROKEN, bloated) > 0.30
+
+    outcome = run(repair_file("a.jsx", BROKEN, ERRORS,
+                              FakeChat(bloated).chat_for_role(REPAIR_ROLE)))
+    assert outcome.rejected
+    assert "rewrote 12 line(s)" in outcome.reason
 
 
 def test_changes_outside_the_error_window_are_rejected_when_enforced():

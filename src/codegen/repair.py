@@ -28,7 +28,7 @@ import difflib
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from src.codegen.codegen_agent import clean_model_output
 
@@ -37,6 +37,10 @@ log = logging.getLogger(__name__)
 REPAIR_ROLE = "repair"
 DEFAULT_MAX_CHANGED_RATIO = 0.30
 DEFAULT_WINDOW = 3
+# A percentage alone locks small files: fan-out produces many 3-6 line leaf components, where a
+# single changed line is already 33% and a correct one-line fix was rejected. The floor is what
+# makes a leaf component repairable at all.
+MIN_CHANGED_LINES = 3
 
 _NUMBERED = re.compile(r"^\s*(\d+)\s*[|:]\s?", re.M)
 
@@ -90,22 +94,51 @@ def build_repair_prompt(path: str, source: str, errors: Sequence[Dict[str, Any]]
 
 # --- checks -------------------------------------------------------------------
 
+def _changed_blocks(before: str, after: str) -> List[Tuple[str, int, int, int, int]]:
+    matcher = difflib.SequenceMatcher(a=before.splitlines(), b=after.splitlines(), autojunk=False)
+    return [block for block in matcher.get_opcodes() if block[0] != "equal"]
+
+
 def changed_line_numbers(before: str, after: str) -> List[int]:
-    """1-based line numbers that differ, for reporting and for the scope check."""
-    a, b = before.splitlines(), after.splitlines()
+    """1-based line numbers **of the original file** that differ.
+
+    This is the numbering the scope window speaks: a line the model added has no original line
+    number, so an insertion is reported as the line it was inserted after.
+    """
     changed: List[int] = []
-    matcher = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
-    for tag, i1, i2, _j1, _j2 in matcher.get_opcodes():
-        if tag == "equal":
-            continue
+    for _tag, i1, i2, _j1, _j2 in _changed_blocks(before, after):
         changed.extend(range(i1 + 1, i2 + 1) or [i1 + 1])
     return changed
 
 
+def changed_extent(before: str, after: str) -> int:
+    """How many lines the repair really rewrote: the longer side of every changed block.
+
+    Counting only original lines made an insertion cost exactly one line, so a model could paste
+    twelve new lines into a 23-line file, score 0.04 and pass the guard. A block that adds 12 lines
+    and removes none is 12 lines of change.
+    """
+    return sum(max(i2 - i1, j2 - j1)
+               for _tag, i1, i2, j1, j2 in _changed_blocks(before, after))
+
+
 def changed_ratio(before: str, after: str) -> float:
-    """Share of the original lines the repair touched (0.0 — 1.0)."""
+    """Share of the original lines the repair rewrote (0.0 — 1.0)."""
     total = max(len(before.splitlines()), 1)
-    return min(1.0, len(changed_line_numbers(before, after)) / total)
+    return min(1.0, changed_extent(before, after) / total)
+
+
+def change_allowance(before: str, after: str, max_changed_ratio: float = DEFAULT_MAX_CHANGED_RATIO,
+                     min_lines: int = MIN_CHANGED_LINES) -> Tuple[int, int, float]:
+    """`(extent, allowed_lines, ratio)` for one repair — the numbers the guard decides on.
+
+    `allowed_lines = max(ratio * lines, MIN_CHANGED_LINES)`: the percentage is the intent, the
+    floor is what keeps a one-line fix on a three-line component acceptable.
+    """
+    total = max(len(before.splitlines()), 1)
+    extent = changed_extent(before, after)
+    allowed = max(max_changed_ratio * total, min_lines)
+    return extent, allowed, min(1.0, extent / total)
 
 
 def error_window(errors: Iterable[Dict[str, Any]], window: int = DEFAULT_WINDOW) -> set:
@@ -127,6 +160,7 @@ class RepairOutcome:
     reason: str = ""
     changed_ratio: float = 0.0
     changed_lines: List[int] = field(default_factory=list)
+    changed_extent: int = 0
 
     @property
     def rejected(self) -> bool:
@@ -136,6 +170,7 @@ class RepairOutcome:
 async def repair_file(path: str, source: str, errors: Sequence[Dict[str, Any]],
                       chat: Callable[[List[Dict[str, str]]], Awaitable[str]], *,
                       max_changed_ratio: float = DEFAULT_MAX_CHANGED_RATIO,
+                      min_changed_lines: int = MIN_CHANGED_LINES,
                       enforce_window: bool = False, window: int = DEFAULT_WINDOW) -> RepairOutcome:
     """Ask the model to repair one file and decide whether the answer is usable."""
     prompt = build_repair_prompt(path, source, errors)
@@ -147,16 +182,18 @@ async def repair_file(path: str, source: str, errors: Sequence[Dict[str, Any]],
     if not cleaned.strip():
         return RepairOutcome(path=path, code=source, accepted=False, reason="model returned empty code")
 
-    ratio = changed_ratio(source, cleaned)
+    extent, allowed, ratio = change_allowance(source, cleaned, max_changed_ratio,
+                                              min_lines=min_changed_lines)
     changed = changed_line_numbers(source, cleaned)
     if cleaned.strip() == source.strip():
         return RepairOutcome(path, source, False, "the model returned the file unchanged",
-                             ratio, changed)
-    if ratio > max_changed_ratio:
+                             ratio, changed, extent)
+    if extent > allowed:
         return RepairOutcome(
             path, source, False,
-            f"the repair rewrote {ratio:.0%} of the lines (limit {max_changed_ratio:.0%})",
-            ratio, changed)
+            f"the repair rewrote {extent} line(s) ({ratio:.0%}, limit {max_changed_ratio:.0%} "
+            f"or {min_changed_lines:g} lines, whichever is larger)",
+            ratio, changed, extent)
     if enforce_window and changed:
         allowed = error_window(errors, window)
         outside = sorted(set(changed) - allowed)
@@ -164,9 +201,9 @@ async def repair_file(path: str, source: str, errors: Sequence[Dict[str, Any]],
             return RepairOutcome(
                 path, source, False,
                 f"the repair touched lines {outside[:5]} outside the error window (±{window})",
-                ratio, changed)
+                ratio, changed, extent)
 
-    return RepairOutcome(path, cleaned, True, "", ratio, changed)
+    return RepairOutcome(path, cleaned, True, "", ratio, changed, extent)
 
 
 # --- batch adapter ------------------------------------------------------------

@@ -88,8 +88,11 @@ keeps the `LoopAgent` spinning until *its* limit and the last status anyone sees
 `needs_repair`, so acceptance criterion 4 held only outside ADK.
 
 `advance_status(status, attempts)` fixes that: `needs_repair` bumps `repair_attempts` in session
-state, at `MAX_REPAIR_ATTEMPTS` the status becomes `syntax_failed` and the pass escalates; any
-clean pass resets the counter, so the next page starts fresh. It is a plain function in
+state, and once `MAX_REPAIR_ATTEMPTS` repairs have been asked for and the file is still broken the
+status becomes `syntax_failed` and the pass escalates; any clean pass resets the counter, so the
+next page starts fresh. The comparison is `attempts > max_attempts`: the first `needs_repair` pass
+is the one that asks for the *first* repair, not a failed attempt — `>=` silently allowed two
+repairs where three were configured. It is a plain function in
 `syntax_gate.py` precisely so it can be tested without ADK installed
 (`test_the_adk_counter_makes_needs_repair_terminal_at_max_attempts`).
 
@@ -157,8 +160,17 @@ echo the numbering surprisingly often).
 | guard | rejects when | why |
 | --- | --- | --- |
 | unchanged | the reply is the same file | a failed attempt, not a repair |
-| too much change | `difflib` says more than `max_changed_ratio` (30%) of the lines moved | acceptance criterion 2: a repair that rewrites the component is not a repair |
+| too much change | the repair rewrote more than `max(30% of the lines, 3 lines)` | acceptance criterion 2: a repair that rewrites the component is not a repair |
 | out of scope (`enforce_window=True`) | a changed line is further than `window` (3) lines from any reported error | stops a "fix" that quietly restyles the component |
+
+How much the repair changed is measured as `changed_extent()`: for every changed block, the longer
+of the two sides. Counting only original lines made an insertion cost one line whatever its size,
+so a model could paste twelve new lines into a 23-line file, score 0.04 and pass. The *window*
+check still speaks original line numbers (a line the model added has none).
+
+The percentage is the intent, but it needs a floor: fan-out produces many 3–6 line leaf
+components, where a single changed line is already 33% — a correct one-line fix was rejected.
+`change_allowance()` returns `max(30% of the lines, MIN_CHANGED_LINES = 3)`.
 
 A rejected reply is **not applied**; it counts as a failed attempt, so a model that keeps rewriting
 the file ends in `status="syntax_failed"` rather than shipping a page nobody reviewed.

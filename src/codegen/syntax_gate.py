@@ -173,9 +173,9 @@ def _attribute_comma_offset(source: str, error: Dict[str, Any]) -> Optional[int]
     """Absolute offset of the comma this error points at, or None.
 
     Babel's `col` is 1-based and, measured on @babel/parser 7.x, points **at** the offending
-    token, so the candidate is `col - 1`. The neighbouring column is accepted too, in case a
-    future parser reports the position *after* the token, but the character there has to be a
-    comma either way: nothing is ever removed on a guess.
+    token, so the candidate is `col - 1`. The backup is `col - 2` — the comma a parser would name
+    if it reported the position *after* the comma — and the character there has to be a comma
+    either way: nothing is ever removed on a guess.
     """
     line_number = error.get("line") or 0
     col = error.get("col") or 0
@@ -186,7 +186,7 @@ def _attribute_comma_offset(source: str, error: Dict[str, Any]) -> Optional[int]
         return None
     base = sum(len(line) for line in lines[:line_number - 1])
     text = lines[line_number - 1]
-    for candidate in (col - 1, col):
+    for candidate in (col - 1, col - 2):
         if 0 <= candidate < len(text) and text[candidate] == ",":
             offset = base + candidate
             in_tag, braces, in_string = _tag_state(source, offset)
@@ -504,13 +504,18 @@ def advance_status(status: str, attempts: int,
     ADK path calls `validate_files` once per pass and cannot count anything by itself: a file the
     model never fixes would report `needs_repair` until the `LoopAgent` hits *its* iteration
     limit, and the status the caller sees would still be `needs_repair`. So the counter lives in
-    session state and `needs_repair` bumps it; at `MAX_REPAIR_ATTEMPTS` the file is declared
-    `syntax_failed`, which is the terminal status the caller is promised.
+    session state and `needs_repair` bumps it; once `MAX_REPAIR_ATTEMPTS` repairs have been asked
+    for and the file is *still* broken, it is declared `syntax_failed` — the terminal status the
+    caller is promised. Three attempts means three repairs: the first `needs_repair` pass is the
+    one that produces the first repair, not a failed attempt.
     """
     if status != STATUS_NEEDS_REPAIR:
         return status, 0
     attempts += 1
-    if attempts >= max_attempts:
+    # `attempts` counts passes that ended in `needs_repair`, and each of those triggers a repair.
+    # The first pass has not had a repair yet, so the file is only out of attempts *after* the
+    # max_attempts-th one: `>` not `>=`, otherwise three allowed repairs become two.
+    if attempts > max_attempts:
         return STATUS_SYNTAX_FAILED, attempts
     return STATUS_NEEDS_REPAIR, attempts
 
