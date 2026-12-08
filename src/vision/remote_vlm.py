@@ -52,13 +52,17 @@ class RemoteQwen2VLInference:
 
     def __init__(
         self,
-        space_id: str = STAGE2A_REMOTE_SPACE,
+        space_id: Optional[str] = None,
         api_name: str = STAGE2A_REMOTE_API_NAME,
         image_param: str = STAGE2A_REMOTE_IMAGE_PARAM,
         text_param: str = STAGE2A_REMOTE_TEXT_PARAM,
         hf_token: Optional[str] = None,
     ):
-        self.space_id = space_id
+        self.space_id = (
+            space_id
+            or os.environ.get("STAGE2A_REMOTE_SPACE")
+            or STAGE2A_REMOTE_SPACE
+        )
         self.api_name = api_name
         self.image_param = image_param
         self.text_param = text_param
