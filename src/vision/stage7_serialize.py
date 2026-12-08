@@ -3,19 +3,36 @@ Stage 7: UIR Validation, Back-Scaling, Serialization & Debug Overlay
 (ISSUE-022, ISSUE-023, ISSUE-024).
 """
 
+import copy
+import json
 import logging
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
+
+from jsonschema import Draft202012Validator
 
 from configs.config import (
     BOUNDS_TOLERANCE_PX,
     DIRECTION_VOCABULARY,
+    SCHEMA_VERSION,
     UI_TYPE_VOCABULARY,
 )
-from src.common.types import UIRNode
+from src.common.types import BoundingBox, Stage1Result, UIRNode
 from src.vision.stage4_containment import detect_cycles
 
 log = logging.getLogger(__name__)
+
+_SCHEMA_PATH = Path(__file__).resolve().parents[2] / "docs" / "schemas" / "ui_tree.schema.json"
+_SCHEMA_VALIDATOR: Optional[Draft202012Validator] = None
+
+
+def _get_validator() -> Draft202012Validator:
+    global _SCHEMA_VALIDATOR
+    if _SCHEMA_VALIDATOR is None:
+        schema = json.loads(_SCHEMA_PATH.read_text(encoding="utf-8"))
+        _SCHEMA_VALIDATOR = Draft202012Validator(schema)
+    return _SCHEMA_VALIDATOR
 
 _REQUIRED_NODE_FIELDS = (
     "id",
@@ -234,3 +251,74 @@ def validate_uir(
         )
 
     return report
+
+
+def _scale_box(box: BoundingBox, inv_ratio: float, img_w: int, img_h: int) -> BoundingBox:
+    x = max(0.0, min(float(img_w), box.x * inv_ratio))
+    y = max(0.0, min(float(img_h), box.y * inv_ratio))
+    w = max(0.01, min(float(img_w) - x, box.w * inv_ratio))
+    h = max(0.01, min(float(img_h) - y, box.h * inv_ratio))
+    return BoundingBox(x=round(x, 2), y=round(y, 2), w=round(w, 2), h=round(h, 2))
+
+
+def back_scale(
+    root: UIRNode,
+    resize_ratio: float,
+    image_size: Tuple[int, int],
+) -> UIRNode:
+    """
+    Return a deep copy of ``root`` with all node and ``child_text_nodes`` bounds
+    scaled from normalized space back to original pixel space (``/ resize_ratio``).
+    """
+    if resize_ratio <= 0.0:
+        raise ValueError(f"resize_ratio must be positive, got {resize_ratio}")
+    scaled = copy.deepcopy(root)
+    inv = 1.0 / float(resize_ratio)
+    img_w, img_h = image_size
+    stack = [scaled]
+    while stack:
+        node = stack.pop()
+        node.bounds = _scale_box(node.bounds, inv, img_w, img_h)
+        for ctn in node.child_text_nodes:
+            ctn.bounds = _scale_box(ctn.bounds, inv, img_w, img_h)
+        stack.extend(node.children)
+    return scaled
+
+
+def serialize_uir(
+    root: UIRNode,
+    stage1: Stage1Result,
+    output_dir: Union[str, Path],
+    save_debug_image: bool = False,
+    original_image: Optional[Any] = None,
+) -> Tuple[str, ValidationReport]:
+    """
+    Back-scale coordinates to original pixel space, validate hard/soft rules
+    and ``docs/schemas/ui_tree.schema.json``, and write ``ui_tree.json``.
+    """
+    scaled_root = back_scale(root, stage1.resize_ratio, stage1.original_size)
+    report = validate_uir(scaled_root, stage1.original_size, apply_soft_fixes=True)
+    if not report.ok:
+        raise ValidationError(report)
+
+    orig_w, orig_h = stage1.original_size
+    doc = {
+        "schema_version": SCHEMA_VERSION,
+        "modality": stage1.input_type,
+        "image_dimensions": {"width": int(orig_w), "height": int(orig_h)},
+        "root": scaled_root.to_dict(),
+    }
+
+    schema_errors = list(_get_validator().iter_errors(doc))
+    if schema_errors:
+        for err in schema_errors:
+            report.hard_errors.append(
+                ValidationIssue(None, "jsonschema", ".".join(str(p) for p in err.absolute_path) or "(root)", err.message)
+            )
+        raise ValidationError(report)
+
+    out_dir = Path(output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_path = out_dir / "ui_tree.json"
+    out_path.write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    return str(out_path), report

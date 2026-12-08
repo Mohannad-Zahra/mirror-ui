@@ -19,6 +19,7 @@ from src.vision.stage3_fusion import orphans_to_text_blocks, run_stage3
 from src.vision.stage4_containment import build_containment_tree
 from src.vision.stage5_layout import annotate_layout
 from src.vision.stage6_patterns import detect_patterns
+from src.vision.stage7_serialize import serialize_uir
 from src.common.types import Stage1Result, Stage2AResult, TextRegion
 
 
@@ -165,12 +166,20 @@ def run_pipeline(
         debug_path = os.path.join(output_dir, f"{base_name}_debug_overlay.png")
         draw_debug_overlay(stage1_res.normalized_image_path, stage2_res, debug_path)
 
-    # Stages 3-6: Spatial fusion -> Containment tree -> Layout -> Pattern detection
+    # Stages 3-7: Spatial fusion -> Containment -> Layout -> Patterns -> Serialize UIR
     enriched, orphans = run_stage3(stage2_res, ocr_regions)
     orphan_blocks = orphans_to_text_blocks(orphans, taken_ids=[e.id for e in enriched])
     uir_root = build_containment_tree([*enriched, *orphan_blocks], stage1_res.normalized_size)
     annotate_layout(uir_root)
     detect_patterns(uir_root)
+
+    uir_dir = os.path.join(output_dir, base_name)
+    uir_path, validation_report = serialize_uir(
+        uir_root,
+        stage1_res,
+        output_dir=uir_dir,
+        save_debug_image=False,
+    )
 
     # Package output payload
     combined_output = {
@@ -179,6 +188,8 @@ def run_pipeline(
         "stage2a_vlm_elements": stage2_res.to_dict(),
         "stage2b_ocr_text_regions": stage2b_dict,
         "uir_tree": uir_root.to_dict(),
+        "uir_path": uir_path,
+        "validation_report": validation_report.to_dict(),
     }
 
     # Save output JSON

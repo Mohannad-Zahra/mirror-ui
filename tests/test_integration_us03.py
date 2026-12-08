@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import src.vision.pipeline as pipeline
+from src.codegen.ingestion import ingest_ui_tree
 from src.common.types import BoundingBox, Stage2AResult, StyleHints, UIElement
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -69,3 +70,8 @@ def test_pipeline_stages_1_to_6_detects_repeated_cards(monkeypatch, tmp_path):
         assert rp["instance_count"] == 3
         assert rp["suggested_component_name"] == "Card"
         assert rp["variable_props"] == ["children[1].text", "children[2].text", "children[3].text"]
+
+    # Stage 7 output passes Pipeline 2 IngestionAgent contract with back-scaled 1600x1000 coords
+    doc = ingest_ui_tree(out["uir_path"])
+    assert doc["image_dimensions"] == {"width": 1600, "height": 1000}
+    assert doc["root"]["children"][2]["children"][0]["bounds"]["w"] == 400.0

@@ -50,6 +50,14 @@ from src.vision.stage6_patterns import (
     suggest_component_name,
     variable_props,
 )
+from src.vision.stage7_serialize import (
+    ValidationError,
+    ValidationIssue,
+    ValidationReport,
+    back_scale,
+    serialize_uir,
+    validate_uir,
+)
 from src.vision.pipeline import (
     draw_debug_overlay,
     run_pipeline,
@@ -94,4 +102,10 @@ __all__ = [
     "subtree_signatures",
     "suggest_component_name",
     "variable_props",
+    "ValidationError",
+    "ValidationIssue",
+    "ValidationReport",
+    "back_scale",
+    "serialize_uir",
+    "validate_uir",
 ]
