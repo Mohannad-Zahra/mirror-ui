@@ -19,7 +19,13 @@ Two things the issue text assumed are false and are handled here explicitly:
   * missing semicolons are **not** errors in JavaScript (ASI inserts them), so Babel never reports
     them and there is nothing to auto-fix;
   * a trailing comma between JSX attributes is reported as a *generic* `UnexpectedToken`, so the
-    reason code alone cannot classify it — the source has to be inspected.
+    reason code alone cannot classify it — the source has to be inspected. What is inspected is
+    the **error's own column**: on @babel/parser 7.x `col` is 1-based and points at the offending
+    token, so `col - 1` is the comma itself (measured on `<div a="1", b="2">`, on a comma at the
+    end of a line, and on `<div a="1",>`). Scanning the whole file for "commas at tag level"
+    instead was a real bug: `const small = width < 640` opens a "tag" as far as a scanner is
+    concerned, and the commas of `const sizes = [1, 2, 3]` were deleted, corrupting working code.
+    Only the comma Babel points at is ever removed.
 
 The gate also passes files that will fail at render (no `export default`, `class=` instead of
 `className`, an empty file). Those are not syntax errors and are deliberately out of scope here;
@@ -121,30 +127,104 @@ def _line(source: str, number: int) -> str:
     return ""
 
 
-def _has_attribute_comma(source: str) -> bool:
-    """True when a comma sits where a JSX attribute separator belongs.
+def _starts_tag(source: str, i: int) -> bool:
+    """`<` opens a JSX tag only if a name, a fragment or a closing slash follows it.
 
-    `<div className="p-4", id="x">`  ->  True
-    `<div style={{a: 1, b: 2}}>`     ->  False (the comma is inside braces)
-    `function A(){ return <div a="1", b="2"/> }` -> True
-
-    Braces are only counted **inside** a tag: the braces of the enclosing function body are not
-    part of the JSX attribute syntax, and counting them hides every comma (this was a real bug).
+    `width < 640` has a space after `<`, so it is a comparison, not a tag. This is the guard that
+    keeps the structural scan (no error positions available) from wandering into normal JS.
     """
+    if source[i] != "<":
+        return False
+    nxt = source[i + 1:i + 2]
+    return nxt != "" and (nxt.isalpha() or nxt in "_$/>" or nxt == ">")
+
+
+def _tag_state(source: str, offset: int) -> Tuple[bool, int, Optional[str]]:
+    """`(in_tag, braces, in_string)` just before `offset` — the state a comma sits in."""
     in_string: Optional[str] = None
     braces = 0
     in_tag = False
-    for char in source:
+    i = 0
+    while i < offset and i < len(source):
+        char = source[i]
+        if in_string:
+            if char == "\\":
+                i += 2
+                continue
+            if char == in_string:
+                in_string = None
+        elif char in "\"'`":
+            in_string = char
+        elif char == "<" and not in_tag and _starts_tag(source, i):
+            in_tag = True
+            braces = 0
+        elif char == ">":
+            if in_tag and braces == 0:
+                in_tag = False
+        elif in_tag and char == "{":
+            braces += 1
+        elif in_tag and char == "}":
+            braces = max(0, braces - 1)
+        i += 1
+    return in_tag, braces, in_string
+
+
+def _attribute_comma_offset(source: str, error: Dict[str, Any]) -> Optional[int]:
+    """Absolute offset of the comma this error points at, or None.
+
+    Babel's `col` is 1-based and, measured on @babel/parser 7.x, points **at** the offending
+    token, so the candidate is `col - 1`. The neighbouring column is accepted too, in case a
+    future parser reports the position *after* the token, but the character there has to be a
+    comma either way: nothing is ever removed on a guess.
+    """
+    line_number = error.get("line") or 0
+    col = error.get("col") or 0
+    if line_number < 1 or col < 1:
+        return None
+    lines = source.splitlines(keepends=True)
+    if line_number > len(lines):
+        return None
+    base = sum(len(line) for line in lines[:line_number - 1])
+    text = lines[line_number - 1]
+    for candidate in (col - 1, col):
+        if 0 <= candidate < len(text) and text[candidate] == ",":
+            offset = base + candidate
+            in_tag, braces, in_string = _tag_state(source, offset)
+            # Tag level, not inside `{...}` and not inside a string: the only places a comma is
+            # an attribute separator. A comma in `<div a={f(1), b}>` belongs to the expression.
+            return offset if in_tag and braces == 0 and in_string is None else None
+    return None
+
+
+def comma_offsets(source: str, errors: Iterable[Dict[str, Any]]) -> List[int]:
+    """Absolute offsets of every comma the errors point at, ascending, deduplicated."""
+    found = set()
+    for error in errors:
+        if error.get("code") != REASON_UNEXPECTED_TOKEN:
+            continue
+        offset = _attribute_comma_offset(source, error)
+        if offset is not None:
+            found.add(offset)
+    return sorted(found)
+
+
+def _has_attribute_comma(source: str) -> bool:
+    """True when a comma sits where a JSX attribute separator belongs — a *guess*, see
+    `fix_attribute_commas`: it is only for callers that have no error positions at hand."""
+    in_string: Optional[str] = None
+    braces = 0
+    in_tag = False
+    i = 0
+    while i < len(source):
+        char = source[i]
         if in_string:
             if char == in_string:
                 in_string = None
-            continue
-        if char in "\"'`":
+        elif char in "\"'`":
             in_string = char
-        elif char == "<":
-            if not in_tag:
-                in_tag = True
-                braces = 0
+        elif char == "<" and not in_tag and _starts_tag(source, i):
+            in_tag = True
+            braces = 0
         elif char == ">":
             if in_tag and braces == 0:
                 in_tag = False
@@ -154,6 +234,7 @@ def _has_attribute_comma(source: str) -> bool:
             braces = max(0, braces - 1)
         elif char == "," and in_tag and braces == 0:
             return True
+        i += 1
     return False
 
 
@@ -166,9 +247,9 @@ def classify_error(error: Dict[str, Any], source: str) -> str:
         return NEEDS_MODEL
     if code == REASON_UNEXPECTED_TOKEN:
         # A trailing comma between attributes is the one generic UnexpectedToken that a string
-        # edit can fix; anything else needs the model to restructure the element. The whole source
-        # is scanned, not just the reported line: a tag can span several lines.
-        return AUTO_FIXABLE if _has_attribute_comma(source) else NEEDS_MODEL
+        # edit can fix. The decision is made on the error's own position, never on "does the file
+        # contain a comma in a tag-like place" — that question is what corrupted files.
+        return AUTO_FIXABLE if _attribute_comma_offset(source, error) is not None else NEEDS_MODEL
     return NEEDS_MODEL  # unknown code: never guess with the model's source
 
 
@@ -185,12 +266,45 @@ def classify_file(errors: Iterable[Dict[str, Any]], source: str) -> str:
 
 # --- auto-fixes ---------------------------------------------------------------
 
-def fix_attribute_commas(source: str) -> Tuple[str, int]:
-    """Remove commas that separate JSX attributes. Returns (source, count_removed).
+def _remove_commas_at(source: str, offsets: Iterable[int]) -> Tuple[str, int]:
+    """Delete exactly the commas at `offsets`. Returns (source, count_removed)."""
+    skip = {o for o in offsets if 0 <= o < len(source) and source[o] == ","}
+    if not skip:
+        return source, 0
+    out: List[str] = []
+    removed = 0
+    i = 0
+    while i < len(source):
+        if i in skip:
+            removed += 1
+            # `<a b="1", c="2">` -> `<a b="1" c="2">`: the comma was the separator, so one space
+            # must take its place (dropping it yields `b="1"c="2"`, which does not parse).
+            i += 1
+            j = i
+            while j < len(source) and source[j] in " \t":
+                j += 1
+            if j < len(source) and source[j] not in "\r\n" and out and not out[-1].isspace():
+                out.append(" ")
+            i = j
+            continue
+        out.append(source[i])
+        i += 1
+    return "".join(out), removed
 
-    Deliberately conservative: only commas at tag level, outside strings and outside `{...}`,
-    are touched, so object literals and expression containers survive intact.
+
+def fix_attribute_commas(source: str,
+                          errors: Optional[Iterable[Dict[str, Any]]] = None) -> Tuple[str, int]:
+    """Remove a comma that separates JSX attributes. Returns (source, count_removed).
+
+    With `errors` — the path `validate_files` always takes — only the commas those errors point
+    at are removed, so a comma anywhere else in the file is untouchable.
+
+    Without them the file is scanned structurally, which can only ever be a guess: a `<` in
+    `const small = width < 640` is not a tag, and no scanner can be sure. Keep this form for
+    `apply_auto_fixes` and unit tests; never for a file that is about to be shipped.
     """
+    if errors is not None:
+        return _remove_commas_at(source, comma_offsets(source, errors))
     out: List[str] = []
     removed = 0
     in_string: Optional[str] = None
@@ -277,7 +391,8 @@ class ValidationOutcome:
     status: str
     files: Dict[str, str]
     reports: Dict[str, FileReport] = field(default_factory=dict)
-    rounds: int = 0
+    rounds: int = 0          # validate->fix passes inside one `validate_files` call
+    repair_rounds: int = 0   # repair attempts `run_syntax_loop` made on top of those
 
     @property
     def passed(self) -> bool:
@@ -288,15 +403,27 @@ class ValidationOutcome:
         return self.status == STATUS_NEEDS_REPAIR
 
     def failing(self) -> Dict[str, FileReport]:
+        """Everything the loop still has to account for: broken, or unreadable."""
         return {p: r for p, r in self.reports.items() if r.classification in (NEEDS_MODEL, UNRECOVERABLE)}
 
+    def repairable(self) -> Dict[str, FileReport]:
+        """Only the files a model can actually help with.
+
+        `unrecoverable` means `FileReadError`: there is no source at all, so a repair payload
+        would carry `code: ""` and the model would invent a whole component and "fix" it. Those
+        files stay `missing` and are never handed to the RepairAgent.
+        """
+        return {p: r for p, r in self.reports.items() if r.classification == NEEDS_MODEL}
+
     def repair_payload(self) -> Dict[str, Any]:
-        """What ISSUE-036 needs: the current source of each failing file plus its exact errors."""
+        """What ISSUE-036 needs: the current source of each *repairable* file plus its errors."""
         return {p: {"code": self.files.get(p, ""), "errors": r.errors, "messages": r.messages()}
-                for p, r in self.failing().items()}
+                for p, r in self.repairable().items()}
 
     def summary(self) -> str:
         parts = [f"{len(self.files)} file(s)", f"status={self.status}", f"rounds={self.rounds}"]
+        if self.repair_rounds:
+            parts.append(f"repair_rounds={self.repair_rounds}")
         broken = [p for p, r in self.reports.items() if not r.ok]
         if broken:
             parts.append("failing: " + ", ".join(sorted(broken)))
@@ -346,7 +473,7 @@ async def validate_files(files: Dict[str, str], *, validator: Optional[Callable[
                     report.fixed = path in autofixed
                     continue
                 if report.classification == AUTO_FIXABLE and autofix:
-                    fixed_source, removed = fix_attribute_commas(source)
+                    fixed_source, removed = fix_attribute_commas(source, errors)
                     if removed and fixed_source != source:
                         content[path] = fixed_source
                         autofixed.add(path)
@@ -369,6 +496,25 @@ async def validate_files(files: Dict[str, str], *, validator: Optional[Callable[
     return outcome
 
 
+def advance_status(status: str, attempts: int,
+                   *, max_attempts: int = MAX_REPAIR_ATTEMPTS) -> Tuple[str, int]:
+    """One validator pass in the ADK loop -> `(status, attempts)`.
+
+    The plain-Python loop counts its own attempts, so it reaches `syntax_failed` on its own. The
+    ADK path calls `validate_files` once per pass and cannot count anything by itself: a file the
+    model never fixes would report `needs_repair` until the `LoopAgent` hits *its* iteration
+    limit, and the status the caller sees would still be `needs_repair`. So the counter lives in
+    session state and `needs_repair` bumps it; at `MAX_REPAIR_ATTEMPTS` the file is declared
+    `syntax_failed`, which is the terminal status the caller is promised.
+    """
+    if status != STATUS_NEEDS_REPAIR:
+        return status, 0
+    attempts += 1
+    if attempts >= max_attempts:
+        return STATUS_SYNTAX_FAILED, attempts
+    return STATUS_NEEDS_REPAIR, attempts
+
+
 # The backlog's names for the same four operations (ISSUE-035 "suggested shape").
 run_babel = run_babel_validator
 classify = classify_error
@@ -389,10 +535,15 @@ async def run_syntax_loop(files: Dict[str, str], repair: Optional[Callable[[Dict
         raise ValueError("max_iterations must be >= 0")
     outcome = await validate_files(files, **validate_kwargs)
     iterations = 0
+    exhausted = False   # no repairable file left: nothing further to try
     while outcome.needs_repair and repair is not None and iterations < max_iterations:
         iterations += 1
         payload = outcome.repair_payload()
         if not payload:
+            # Only `missing` files left: no source to patch, so no repair can help. The status
+            # below turns this into `syntax_failed` instead of looping on an empty payload.
+            log.warning("nothing repairable in %s", sorted(outcome.failing()))
+            exhausted = True
             break
         repaired = await repair(payload) or {}
         content = dict(outcome.files)
@@ -403,12 +554,14 @@ async def run_syntax_loop(files: Dict[str, str], repair: Optional[Callable[[Dict
                 content[path] = source
                 changed.add(path)
         outcome = await validate_files(content, **validate_kwargs)
-        outcome.rounds += 1
+        # Each `validate_files` call starts a fresh outcome, so the attempt count comes from the
+        # loop, not from the object it just replaced.
+        outcome.repair_rounds = iterations
         for path in changed:
             report = outcome.reports.get(path)
             if report is not None and report.ok:
                 report.repaired = True
-    if outcome.needs_repair and (repair is None or iterations >= max_iterations):
+    if outcome.needs_repair and (repair is None or exhausted or iterations >= max_iterations):
         # Nothing left to try: a file that survives every repair attempt ends the loop here.
         outcome.status = STATUS_SYNTAX_FAILED
     return outcome

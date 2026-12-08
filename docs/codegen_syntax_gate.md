@@ -17,7 +17,7 @@ generated files ──▶ babel_validate.js ──▶ classify ──▶ auto-fi
 | `MissingClosingTagElement` | `<div><p>x</div>` | **needs model** |
 | `UnterminatedJsxContent` | the tag never closes | **needs model** |
 | `UnterminatedString` | `className="p-4` | **needs model** |
-| `UnexpectedToken` **and** the source has a comma between JSX attributes | `<a b="1", c="2">` | **auto-fixable** |
+| `UnexpectedToken` **and** the error's column lands on an attribute comma | `<a b="1", c="2">` | **auto-fixable** |
 | `UnexpectedToken` otherwise | `{1+1</div>` | **needs model** |
 | `FileReadError` | the file does not exist | **unrecoverable** — never sent to the model |
 | anything unknown | a future Babel code | **needs model** (never guess) |
@@ -27,15 +27,30 @@ Two assumptions in the issue text do not survive contact with the parser, so the
 - **Missing semicolons are not errors.** JavaScript inserts them, Babel stays silent, so there is
   nothing to auto-fix. Only the trailing-comma case is a real auto-fix.
 - **A trailing comma is reported as a generic `UnexpectedToken`.** The reason code cannot classify
-  it, so the classifier inspects the source: braces are counted *inside a JSX tag only* (the braces
-  of the enclosing function body are not attribute syntax and hide every comma), strings are
-  skipped, and commas inside `{...}` expression containers are left alone.
+  it, so the classifier inspects the **error's own column**: Babel's `col` is 1-based and points at
+  the offending token, so `col - 1` is the comma itself. Measured on @babel/parser 7.x for a comma
+  mid-line, a comma at end of line and `<div a="1",>` — all three point exactly at the comma
+  (`test_real_babel_points_its_error_at_the_comma` pins it, so a parser upgrade cannot move it
+  silently). The comma must also be at tag level: outside strings and outside `{...}`, otherwise
+  it belongs to an expression and is left alone.
+
+  Scanning the whole file for "commas at tag level" instead was a **bug that corrupted working
+  code**: in `const small = width < 640` the `<` looks like a tag opener, so the commas of
+  `const sizes = [1, 2, 3]` were read as attribute separators, deleted, and the broken file was
+  handed on to the RepairAgent. `fix_attribute_commas()` now removes **only** the commas the
+  errors point at — never "every comma in the file" — and `tests/test_syntax_gate.py` keeps that
+  case (`test_a_less_than_comparison_does_not_make_commas_fixable`,
+  `test_real_babel_keeps_an_array_next_to_a_less_than_comparison`).
+  A structural scan still exists for `fix_attribute_commas(source)` with no errors (the
+  `apply_auto_fixes` alias and unit tests), but it is a *guess* and `validate_files` never uses it.
 
 ## Auto-fix
 
-`fix_attribute_commas()` replaces an attribute comma with a **space**: dropping it produces
-`className="p-4"id="x"`, which does not parse either. Multi-line tags keep their line breaks.
-Everything else is left untouched, and every auto-fix is **re-validated** rather than assumed.
+`fix_attribute_commas(source, errors)` replaces an attribute comma with a **space**: dropping it
+produces `className="p-4"id="x"`, which does not parse either. Multi-line tags keep their line
+breaks (the comma was the separator, and a newline is a separator too). Everything else is left
+untouched, and every auto-fix is **re-validated** rather than assumed — the fixer removes nothing
+the error list did not name.
 
 ## Status
 
@@ -52,6 +67,35 @@ never sent to the model). For the batch:
 `syntax_failed` is deliberately a status and not an exception: a page that cannot be repaired still
 has to report *which* file and *which* error, so the pipeline can decide between rendering the rest
 or failing the run.
+
+`ValidationOutcome` counts two different things: `rounds` are the validate→fix passes inside one
+`validate_files` call, `repair_rounds` are the attempts `run_syntax_loop` made on top of them.
+Adding them together (the older `rounds += 1`) made the summary lie.
+
+## What reaches the RepairAgent
+
+`repair_payload()` carries **only repairable** files (`needs_model`). `unrecoverable` means
+`FileReadError`: there is no source, so a payload entry would carry `code: ""` and the model would
+invent a whole component and "fix" it. `failing()` still lists both (the caller has to know a file
+is missing), but a batch with nothing repairable ends in `syntax_failed` instead of looping on an
+empty payload.
+
+## ADK: where `syntax_failed` comes from
+
+`JSXValidatorAgent` calls `validate_files()` once per ADK pass, and that call can only ever report
+`needs_repair` — it has no attempt counter of its own. Without one, a file the model never fixes
+keeps the `LoopAgent` spinning until *its* limit and the last status anyone sees is still
+`needs_repair`, so acceptance criterion 4 held only outside ADK.
+
+`advance_status(status, attempts)` fixes that: `needs_repair` bumps `repair_attempts` in session
+state, at `MAX_REPAIR_ATTEMPTS` the status becomes `syntax_failed` and the pass escalates; any
+clean pass resets the counter, so the next page starts fresh. It is a plain function in
+`syntax_gate.py` precisely so it can be tested without ADK installed
+(`test_the_adk_counter_makes_needs_repair_terminal_at_max_attempts`).
+
+`validation_errors` in session state holds the **structured** errors (`line`/`col`/`code`/`message`),
+not pre-formatted strings: the RepairAgent needs the position both to point the model at the line
+and to keep a fix inside the error's window.
 
 ## What the gate does **not** catch
 
