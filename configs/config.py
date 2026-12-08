@@ -76,9 +76,10 @@ TEXT_SAME_LINE_Y_TOLERANCE_PX = 5
 CONTAINMENT_THRESHOLD = 0.75
 
 # --- Stage 5: Layout ---------------------------------------------------------
-# Gap label cut-offs in px: < 4 "none", < 12 "small", < 28 "medium", else "large".
-# PROVISIONAL: calibrated on RICO (UQ-04 / ISSUE-019).
-GAP_THRESHOLDS_PX = (4, 12, 28)
+# Gap label cut-offs in px: < 11 "none", < 37 "small", < 91 "medium", else "large".
+# Calibrated via Jenks natural breaks (k=4) on 200 RICO samples / 208 containers
+# (UQ-04 / ISSUE-019; see docs/calibration/gaps.json).
+GAP_THRESHOLDS_PX = (11, 37, 91)
 # Coefficient-of-variation cut-off for row/column classification (ISSUE-017).
 DIRECTION_CV_THRESHOLD = 0.3
 # Centres within this fraction of mean element size fall in the same grid band (ISSUE-017).

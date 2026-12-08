@@ -43,13 +43,19 @@ def test_single_child_and_empty_classify_as_none():
 
 
 def test_gap_estimation_small_medium_large():
+    # Default calibrated thresholds (11, 37, 91)
+    assert estimate_gap([BoundingBox(i * 84, 10, 80, 30) for i in range(5)], "row") == "none"
+    assert estimate_gap([BoundingBox(i * 96, 10, 80, 30) for i in range(5)], "row") == "small"
+    assert estimate_gap([BoundingBox(i * 128, 10, 80, 30) for i in range(5)], "row") == "medium"
+    assert estimate_gap([BoundingBox(i * 180, 10, 80, 30) for i in range(5)], "row") == "large"
+
+    # Explicit (4, 12, 28) thresholds
     small_row = [BoundingBox(i * 86, 10, 80, 30) for i in range(5)]  # 6px gap
     med_row = [BoundingBox(i * 104, 10, 80, 30) for i in range(5)]   # 24px gap
     large_row = [BoundingBox(i * 112, 10, 80, 30) for i in range(5)] # 32px gap
-
-    assert estimate_gap(small_row, "row") == "small"
-    assert estimate_gap(med_row, "row") == "medium"
-    assert estimate_gap(large_row, "row") == "large"
+    assert estimate_gap(small_row, "row", thresholds=(4, 12, 28)) == "small"
+    assert estimate_gap(med_row, "row", thresholds=(4, 12, 28)) == "medium"
+    assert estimate_gap(large_row, "row", thresholds=(4, 12, 28)) == "large"
 
 
 def test_align_start_center_end_stretch():
@@ -116,5 +122,5 @@ def test_annotate_layout_sets_fields_and_reorders_children():
     )
     annotate_layout(root)
     assert root.direction == "row"
-    assert root.gap == "large"
+    assert root.gap == "large"  # 110px > 91px
     assert [c.id for c in root.children] == ["b1", "b2"]
