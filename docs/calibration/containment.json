@@ -1,0 +1,35 @@
+{
+  "best_threshold": 0.75,
+  "table": [
+    {
+      "threshold": 0.7,
+      "mean_ted": 1.935,
+      "mean_norm_ted": 0.2657,
+      "samples": 200
+    },
+    {
+      "threshold": 0.75,
+      "mean_ted": 1.935,
+      "mean_norm_ted": 0.2656,
+      "samples": 200
+    },
+    {
+      "threshold": 0.8,
+      "mean_ted": 1.99,
+      "mean_norm_ted": 0.2683,
+      "samples": 200
+    },
+    {
+      "threshold": 0.85,
+      "mean_ted": 1.965,
+      "mean_norm_ted": 0.2639,
+      "samples": 200
+    },
+    {
+      "threshold": 0.9,
+      "mean_ted": 1.99,
+      "mean_norm_ted": 0.2654,
+      "samples": 200
+    }
+  ]
+}

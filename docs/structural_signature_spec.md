@@ -153,7 +153,7 @@ An implementation conforms if it returns exactly the `expected` strings for ever
 
 | ID | Question | Proposed answer |
 |---|---|---|
-| OQ-1 | Should leaf-only siblings (e.g. `input`,`input`) ever be flagged repeated? | No: only nodes with ≥ 1 child are grouped; matches the login example. Confirm with ISSUE-020 owner. |
+| OQ-1 | Should leaf-only siblings (e.g. `input`,`input`) ever be flagged repeated? | **Resolved (US-03 / ISSUE-020):** No — only nodes with ≥ 1 child are grouped, matching the login example and `verify_repeated_patterns()`. |
 
 ## 13. Sign-off
 

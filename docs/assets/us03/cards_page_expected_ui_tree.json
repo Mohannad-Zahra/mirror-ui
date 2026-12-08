@@ -1,0 +1,515 @@
+{
+  "schema_version": "1.0.0",
+  "modality": "screenshot",
+  "image_dimensions": {
+    "width": 1600,
+    "height": 1000
+  },
+  "root": {
+    "id": "root",
+    "type": "container",
+    "bounds": {
+      "x": 0.0,
+      "y": 0.0,
+      "w": 1600.0,
+      "h": 1000.0
+    },
+    "text": null,
+    "child_text_nodes": [],
+    "style_hints": {
+      "background": null,
+      "border": null,
+      "rounded": null,
+      "shadow": null
+    },
+    "direction": "column",
+    "gap": "small",
+    "align": "start",
+    "justify": "start",
+    "parent_id": null,
+    "children": [
+      {
+        "id": "navbar_0",
+        "type": "navbar",
+        "bounds": {
+          "x": 0.0,
+          "y": 0.0,
+          "w": 1600.0,
+          "h": 100.0
+        },
+        "text": "MirrorUI",
+        "child_text_nodes": [],
+        "style_hints": {
+          "background": "#0F172A",
+          "border": null,
+          "rounded": null,
+          "shadow": null
+        },
+        "direction": "none",
+        "gap": "none",
+        "align": "start",
+        "justify": "start",
+        "parent_id": "root",
+        "children": [],
+        "repeated_pattern": null
+      },
+      {
+        "id": "text_0",
+        "type": "text_block",
+        "bounds": {
+          "x": 75.0,
+          "y": 155.0,
+          "w": 220.0,
+          "h": 36.0
+        },
+        "text": "Featured Plans",
+        "child_text_nodes": [],
+        "style_hints": {
+          "background": null,
+          "border": null,
+          "rounded": null,
+          "shadow": null
+        },
+        "direction": "none",
+        "gap": "none",
+        "align": "start",
+        "justify": "start",
+        "parent_id": "root",
+        "children": [],
+        "repeated_pattern": null
+      },
+      {
+        "id": "cards_row",
+        "type": "section",
+        "bounds": {
+          "x": 60.0,
+          "y": 220.0,
+          "w": 1480.0,
+          "h": 560.0
+        },
+        "text": null,
+        "child_text_nodes": [],
+        "style_hints": {
+          "background": null,
+          "border": null,
+          "rounded": null,
+          "shadow": null
+        },
+        "direction": "row",
+        "gap": "medium",
+        "align": "start",
+        "justify": "start",
+        "parent_id": "root",
+        "children": [
+          {
+            "id": "card_0",
+            "type": "container",
+            "bounds": {
+              "x": 100.0,
+              "y": 240.0,
+              "w": 400.0,
+              "h": 520.0
+            },
+            "text": null,
+            "child_text_nodes": [],
+            "style_hints": {
+              "background": "#FFFFFF",
+              "border": "1px solid #CBD5E1",
+              "rounded": "md",
+              "shadow": null
+            },
+            "direction": "column",
+            "gap": "small",
+            "align": "start",
+            "justify": "start",
+            "parent_id": "cards_row",
+            "children": [
+              {
+                "id": "img_0",
+                "type": "image",
+                "bounds": {
+                  "x": 125.0,
+                  "y": 265.0,
+                  "w": 350.0,
+                  "h": 200.0
+                },
+                "text": null,
+                "child_text_nodes": [],
+                "style_hints": {
+                  "background": "#3B82F6",
+                  "border": null,
+                  "rounded": null,
+                  "shadow": null
+                },
+                "direction": "none",
+                "gap": "none",
+                "align": "start",
+                "justify": "start",
+                "parent_id": "card_0",
+                "children": [],
+                "repeated_pattern": null
+              },
+              {
+                "id": "title_0",
+                "type": "text_block",
+                "bounds": {
+                  "x": 125.0,
+                  "y": 485.0,
+                  "w": 200.0,
+                  "h": 32.0
+                },
+                "text": "Starter",
+                "child_text_nodes": [],
+                "style_hints": {
+                  "background": null,
+                  "border": null,
+                  "rounded": null,
+                  "shadow": null
+                },
+                "direction": "none",
+                "gap": "none",
+                "align": "start",
+                "justify": "start",
+                "parent_id": "card_0",
+                "children": [],
+                "repeated_pattern": null
+              },
+              {
+                "id": "price_0",
+                "type": "text_block",
+                "bounds": {
+                  "x": 125.0,
+                  "y": 545.0,
+                  "w": 160.0,
+                  "h": 28.0
+                },
+                "text": "$9/mo",
+                "child_text_nodes": [],
+                "style_hints": {
+                  "background": null,
+                  "border": null,
+                  "rounded": null,
+                  "shadow": null
+                },
+                "direction": "none",
+                "gap": "none",
+                "align": "start",
+                "justify": "start",
+                "parent_id": "card_0",
+                "children": [],
+                "repeated_pattern": null
+              },
+              {
+                "id": "btn_0",
+                "type": "button",
+                "bounds": {
+                  "x": 125.0,
+                  "y": 640.0,
+                  "w": 350.0,
+                  "h": 75.0
+                },
+                "text": "Choose Starter",
+                "child_text_nodes": [],
+                "style_hints": {
+                  "background": "#2563EB",
+                  "border": null,
+                  "rounded": "md",
+                  "shadow": null
+                },
+                "direction": "none",
+                "gap": "none",
+                "align": "start",
+                "justify": "start",
+                "parent_id": "card_0",
+                "children": [],
+                "repeated_pattern": null
+              }
+            ],
+            "repeated_pattern": {
+              "is_repeated": true,
+              "instance_count": 3,
+              "suggested_component_name": "Card",
+              "variable_props": [
+                "children[1].text",
+                "children[2].text",
+                "children[3].text"
+              ]
+            }
+          },
+          {
+            "id": "card_1",
+            "type": "container",
+            "bounds": {
+              "x": 580.0,
+              "y": 240.0,
+              "w": 400.0,
+              "h": 520.0
+            },
+            "text": null,
+            "child_text_nodes": [],
+            "style_hints": {
+              "background": "#FFFFFF",
+              "border": "1px solid #CBD5E1",
+              "rounded": "md",
+              "shadow": null
+            },
+            "direction": "column",
+            "gap": "small",
+            "align": "start",
+            "justify": "start",
+            "parent_id": "cards_row",
+            "children": [
+              {
+                "id": "img_1",
+                "type": "image",
+                "bounds": {
+                  "x": 605.0,
+                  "y": 265.0,
+                  "w": 350.0,
+                  "h": 200.0
+                },
+                "text": null,
+                "child_text_nodes": [],
+                "style_hints": {
+                  "background": "#3B82F6",
+                  "border": null,
+                  "rounded": null,
+                  "shadow": null
+                },
+                "direction": "none",
+                "gap": "none",
+                "align": "start",
+                "justify": "start",
+                "parent_id": "card_1",
+                "children": [],
+                "repeated_pattern": null
+              },
+              {
+                "id": "title_1",
+                "type": "text_block",
+                "bounds": {
+                  "x": 605.0,
+                  "y": 485.0,
+                  "w": 200.0,
+                  "h": 32.0
+                },
+                "text": "Pro",
+                "child_text_nodes": [],
+                "style_hints": {
+                  "background": null,
+                  "border": null,
+                  "rounded": null,
+                  "shadow": null
+                },
+                "direction": "none",
+                "gap": "none",
+                "align": "start",
+                "justify": "start",
+                "parent_id": "card_1",
+                "children": [],
+                "repeated_pattern": null
+              },
+              {
+                "id": "price_1",
+                "type": "text_block",
+                "bounds": {
+                  "x": 605.0,
+                  "y": 545.0,
+                  "w": 160.0,
+                  "h": 28.0
+                },
+                "text": "$29/mo",
+                "child_text_nodes": [],
+                "style_hints": {
+                  "background": null,
+                  "border": null,
+                  "rounded": null,
+                  "shadow": null
+                },
+                "direction": "none",
+                "gap": "none",
+                "align": "start",
+                "justify": "start",
+                "parent_id": "card_1",
+                "children": [],
+                "repeated_pattern": null
+              },
+              {
+                "id": "btn_1",
+                "type": "button",
+                "bounds": {
+                  "x": 605.0,
+                  "y": 640.0,
+                  "w": 350.0,
+                  "h": 75.0
+                },
+                "text": "Choose Pro",
+                "child_text_nodes": [],
+                "style_hints": {
+                  "background": "#2563EB",
+                  "border": null,
+                  "rounded": "md",
+                  "shadow": null
+                },
+                "direction": "none",
+                "gap": "none",
+                "align": "start",
+                "justify": "start",
+                "parent_id": "card_1",
+                "children": [],
+                "repeated_pattern": null
+              }
+            ],
+            "repeated_pattern": {
+              "is_repeated": true,
+              "instance_count": 3,
+              "suggested_component_name": "Card",
+              "variable_props": [
+                "children[1].text",
+                "children[2].text",
+                "children[3].text"
+              ]
+            }
+          },
+          {
+            "id": "card_2",
+            "type": "container",
+            "bounds": {
+              "x": 1060.0,
+              "y": 240.0,
+              "w": 400.0,
+              "h": 520.0
+            },
+            "text": null,
+            "child_text_nodes": [],
+            "style_hints": {
+              "background": "#FFFFFF",
+              "border": "1px solid #CBD5E1",
+              "rounded": "md",
+              "shadow": null
+            },
+            "direction": "column",
+            "gap": "small",
+            "align": "start",
+            "justify": "start",
+            "parent_id": "cards_row",
+            "children": [
+              {
+                "id": "img_2",
+                "type": "image",
+                "bounds": {
+                  "x": 1085.0,
+                  "y": 265.0,
+                  "w": 350.0,
+                  "h": 200.0
+                },
+                "text": null,
+                "child_text_nodes": [],
+                "style_hints": {
+                  "background": "#3B82F6",
+                  "border": null,
+                  "rounded": null,
+                  "shadow": null
+                },
+                "direction": "none",
+                "gap": "none",
+                "align": "start",
+                "justify": "start",
+                "parent_id": "card_2",
+                "children": [],
+                "repeated_pattern": null
+              },
+              {
+                "id": "title_2",
+                "type": "text_block",
+                "bounds": {
+                  "x": 1085.0,
+                  "y": 485.0,
+                  "w": 200.0,
+                  "h": 32.0
+                },
+                "text": "Team",
+                "child_text_nodes": [],
+                "style_hints": {
+                  "background": null,
+                  "border": null,
+                  "rounded": null,
+                  "shadow": null
+                },
+                "direction": "none",
+                "gap": "none",
+                "align": "start",
+                "justify": "start",
+                "parent_id": "card_2",
+                "children": [],
+                "repeated_pattern": null
+              },
+              {
+                "id": "price_2",
+                "type": "text_block",
+                "bounds": {
+                  "x": 1085.0,
+                  "y": 545.0,
+                  "w": 160.0,
+                  "h": 28.0
+                },
+                "text": "$79/mo",
+                "child_text_nodes": [],
+                "style_hints": {
+                  "background": null,
+                  "border": null,
+                  "rounded": null,
+                  "shadow": null
+                },
+                "direction": "none",
+                "gap": "none",
+                "align": "start",
+                "justify": "start",
+                "parent_id": "card_2",
+                "children": [],
+                "repeated_pattern": null
+              },
+              {
+                "id": "btn_2",
+                "type": "button",
+                "bounds": {
+                  "x": 1085.0,
+                  "y": 640.0,
+                  "w": 350.0,
+                  "h": 75.0
+                },
+                "text": "Choose Team",
+                "child_text_nodes": [],
+                "style_hints": {
+                  "background": "#2563EB",
+                  "border": null,
+                  "rounded": "md",
+                  "shadow": null
+                },
+                "direction": "none",
+                "gap": "none",
+                "align": "start",
+                "justify": "start",
+                "parent_id": "card_2",
+                "children": [],
+                "repeated_pattern": null
+              }
+            ],
+            "repeated_pattern": {
+              "is_repeated": true,
+              "instance_count": 3,
+              "suggested_component_name": "Card",
+              "variable_props": [
+                "children[1].text",
+                "children[2].text",
+                "children[3].text"
+              ]
+            }
+          }
+        ],
+        "repeated_pattern": null
+      }
+    ],
+    "repeated_pattern": null
+  }
+}

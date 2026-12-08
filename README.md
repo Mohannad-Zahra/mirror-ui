@@ -41,7 +41,14 @@ Input File (PNG / JPG / PDF / Sketch Photo)
      ├─ `stage1_preprocessing`      — modality, sizes, resize ratio
      ├─ `stage2a_vlm_elements`      — VLM UI elements
      └─ `stage2b_ocr_text_regions`  — OCR text regions (status, count, regions)
-     [Ready for Stage 3 Spatial Fusion]
+                   │
+                   ▼
+  Stages 3–7 (`src/vision/stage3_fusion.py` → `stage7_serialize.py`)
+     ├─ Stage 3: Overlap-ratio spatial fusion & orphan text blocks
+     ├─ Stage 4: Containment tree (`CONTAINMENT_THRESHOLD = 0.75`) + cycle resolution
+     ├─ Stage 5: Layout labels (`direction`, `gap`, `align`, `justify`)
+     ├─ Stage 6: Repeated subtree detection (`compute_signature`)
+     └─ Stage 7: Hard/soft validation, back-scaling, `ui_tree.json`, `debug_overlay.png`
 ```
 
 ---
