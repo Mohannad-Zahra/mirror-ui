@@ -66,6 +66,10 @@ COMPONENTS_DIR = "src/components"
 
 _IMPORT_LINE = re.compile(r"^\s*import\s+(\w+)\s+from\s+[\"']([^\"']+)[\"'];?\s*$", re.M)
 _EXPORT_DEFAULT = re.compile(r"^\s*export\s+default\s+", re.M)
+# A *bare* default export (`export default App;`) refers to an identifier that must exist in the
+# file. `export default function App() {}` is a declaration and is never touched.
+_EXPORT_DEFAULT_BARE = re.compile(r"^\s*export\s+default\s+([A-Za-z_$][\w$]*)\s*;?\s*$", re.M)
+_DECLARATION_KEYWORDS = ("function", "class", "async")
 _PASCAL_SPLIT = re.compile(r"[^A-Za-z0-9]+")
 
 ChatForRole = Callable[[str], Callable[[List[Dict[str, str]]], Awaitable[str]]]
@@ -238,6 +242,35 @@ def _import_block_end(lines: Sequence[str]) -> int:
     return last
 
 
+def _is_declared(code: str, name: str) -> bool:
+    pattern = (r"^\s*(?:async\s+)?(?:function|class|const|let|var)\s+" + re.escape(name) + r"\b")
+    return re.search(pattern, code, re.M) is not None
+
+
+def ensure_default_export(code: str, name: str) -> Tuple[str, Optional[str]]:
+    """Guarantee that a generated file default-exports **its own** component.
+
+    Covers the three shapes a 3B model actually produces:
+      1. no `export default` at all            -> append `export default <name>;`
+      2. `export default App;` (bare, undefined) -> repoint to `<name>`
+      3. `export default function Foo() {}`     -> a declaration: leave it alone
+
+    Returns the code and a warning when it had to repair something.
+    """
+    if not _EXPORT_DEFAULT.search(code):
+        return (code.rstrip() + f"\n\nexport default {name};\n",
+                f"no `export default`; appended `export default {name};`")
+
+    bare = _EXPORT_DEFAULT_BARE.search(code)
+    if bare:
+        ident = bare.group(1)
+        if ident not in _DECLARATION_KEYWORDS and ident != name and not _is_declared(code, ident):
+            fixed = code[:bare.start()] + f"export default {name};" + code[bare.end():]
+            return (fixed,
+                    f"default export pointed at undefined `{ident}`; repointed to `{name}`")
+    return code, None
+
+
 class FileAssemblyTool:
     """Fan-in: merge the children's generated code into the parent's file.
 
@@ -285,10 +318,10 @@ class FileAssemblyTool:
         if imports:
             assembled = self._insert_imports(assembled, imports)
 
-        if not _EXPORT_DEFAULT.search(assembled):
-            own = export_name or parent.get("component_name") or component_name(parent)
-            assembled = assembled.rstrip() + f"\n\nexport default {own};\n"
-            warnings.append(f"parent code had no `export default`; appended `export default {own};`")
+        own = export_name or parent.get("component_name") or component_name(parent)
+        assembled, warning = ensure_default_export(assembled, own)
+        if warning:
+            warnings.append(warning)
 
         return {"code": assembled, "imports": imports, "unreferenced": missing, "warnings": warnings}
 
@@ -401,8 +434,12 @@ async def generate_tree(root: Dict[str, Any], chat_for_role: ChatForRole, *,
     taken: set = set()
     for uid in [uid for wave in waves for uid in wave]:
         node = planned[uid].node
-        planned[uid].node["component_name"] = component_name(node, taken)
-        result.component_names[uid] = planned[uid].node["component_name"]
+        # A componentization entry (ISSUE-029) already named this component: that name wins, so
+        # the file, the import and the RAG example all use `ProductCard`, not `Card2`.
+        requested = (entries.get(uid) or {}).get("name")
+        name = component_name({"component": requested} if requested else node, taken)
+        planned[uid].node["component_name"] = name
+        result.component_names[uid] = name
 
     def emit(event: str, payload: Dict[str, Any]) -> None:
         if on_event:
@@ -429,6 +466,9 @@ async def generate_tree(root: Dict[str, Any], chat_for_role: ChatForRole, *,
                 if strict:
                     raise
                 return
+        code, warning = ensure_default_export(code, result.component_names[uid])
+        if warning:
+            result.warnings.append(f"{uid}: {warning}")
         result.node_code[uid] = code
         result.parent_of[uid] = item.parent
         emit("node_done", {"node_id": uid, "chars": len(code)})

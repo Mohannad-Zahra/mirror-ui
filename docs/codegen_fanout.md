@@ -74,9 +74,12 @@ them under `## Children (generated separately)`. `FileAssemblyTool` then:
    (its children are still generated, just not linked);
 3. records `unreferenced`: children that were imported but that the shell's JSX never uses. An
    import is not usage — that is the signal loop #1 needs to retry a dropped section;
-4. never guesses the default export: a file with no `export default` gets **its own** component
-   name (`export default CardsSection;`), because `export default App;` inside `Section.jsx` is a
-   page that crashes at render;
+4. never guesses the default export — `ensure_default_export()` runs on **every** generated file,
+   including leaves that are never assembled: a file with no `export default` gets **its own**
+   component name (`export default CardsSection;`), and a *bare* export pointing at an identifier
+   the file does not declare (`export default App;` inside `Section.jsx`, a ReferenceError at
+   render) is repointed to the right name. A declaration (`export default function Whatever() {}`)
+   is left alone;
 5. guarantees **no orphans**: `App.jsx` reaches every generated file through imports, directly or
    via its children (acceptance criterion 3). If a component ends up unreachable — because its
    parent failed, for instance — a direct import is added to `App.jsx` and a warning is recorded.

@@ -278,6 +278,41 @@ def test_export_default_names_the_file_own_component():
     assert "App;" not in out["code"]
 
 
+def test_a_component_with_no_children_still_gets_a_default_export():
+    """Half-fix regression: a node with no split children never reaches the assembler, so it used
+    to ship without any default export at all and the import resolved to undefined."""
+    entries = {"logo": {"name": "BrandMark", "props": []}}
+    result = run(generate_tree(LOGIN_PAGE, Recorder(body=lambda n: "function X(){ return <div />; }"),
+                               component_entries=entries))
+
+    for path, code in result.files.items():
+        assert "export default" in code, f"{path} ships without a default export"
+    assert "export default BrandMark;" in result.files["src/components/BrandMark.jsx"]
+
+
+def test_bogus_bare_default_export_is_repointed():
+    """`export default App;` inside Section.jsx is a ReferenceError at render time."""
+    body = lambda n: f"function {n}(){{ return <div />; }}\n\nexport default App;"
+    result = run(generate_tree(THREE_CARDS, Recorder(body=body)))
+
+    assert not [p for p, c in result.files.items() if "export default App;" in c]
+    assert "export default CardsSection;" in result.files["src/components/CardsSection.jsx"]
+    assert any("repointed" in w for w in result.warnings)
+
+
+def test_a_declared_default_export_is_left_alone():
+    """`export default function Whatever() {}` is valid: the import name does not matter."""
+    from src.codegen.fanout import ensure_default_export
+
+    code = "function Helper(){ return <div />; }\n\nexport default Helper;\n"
+    fixed, warning = ensure_default_export(code, "CardsSection")
+    assert fixed == code and warning is None
+
+    decl = "export default function Whatever(){ return <div />; }"
+    fixed, warning = ensure_default_export(decl, "CardsSection")
+    assert fixed == decl and warning is None
+
+
 def test_generated_files_all_export_themselves():
     result = run(generate_tree(THREE_CARDS, Recorder(render=True)))
     for path, code in result.files.items():
