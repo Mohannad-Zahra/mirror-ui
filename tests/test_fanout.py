@@ -326,6 +326,34 @@ def test_a_renamed_function_component_is_exported_under_its_own_name():
     assert code.strip().endswith("export default TopNav;")
 
 
+def test_named_exports_are_valid_export_targets():
+    """`export const TopNav = ...` / `export function TopNav() {}` are declarations, not defaults."""
+    from src.codegen.fanout import ensure_default_export, export_target
+
+    for code in ("export const TopNav = () => <div />;",
+                 "export function TopNav() { return <div />; }"):
+        fixed, warning = ensure_default_export(code, "Header")
+        assert fixed.strip().endswith("export default TopNav;"), code
+        assert warning and "TopNav" in warning
+        assert export_target(code, "Header") == "TopNav"
+
+
+def test_a_file_declaring_the_requested_name_keeps_it_even_with_export():
+    from src.codegen.fanout import ensure_default_export
+
+    fixed, _ = ensure_default_export("export function Header(){ return <div />; }", "Header")
+    assert fixed.strip().endswith("export default Header;")
+
+
+def test_export_default_function_is_not_rewritten_into_a_second_default():
+    from src.codegen.fanout import ensure_default_export
+
+    code = "export default function Whatever(){ return <div />; }"
+    fixed, warning = ensure_default_export(code, "Header")
+    assert fixed == code and warning is None
+    assert fixed.count("export default") == 1
+
+
 def test_a_bogus_export_is_repointed_at_a_declared_component():
     from src.codegen.fanout import ensure_default_export
 
