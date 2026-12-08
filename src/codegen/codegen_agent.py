@@ -8,8 +8,9 @@ so it can be unit-tested without a model server.
     jsx      = generate_jsx(subtree, ..., chat=openai_chat(base_url, model))
 
 Pipeline path: ``generate_jsx_async(subtree, chat=...)`` takes any ``async (messages) -> str``, so
-ISSUE-032's profile-routed router plugs in directly (``lambda m: router.complete(role, m)``) and
-ISSUE-034's fan-out can await it. ``openai_chat`` stays as a standalone sync adapter for one-off
+ISSUE-032's profile-routed router plugs in as ``chat_for(router, role)`` from
+``src.codegen.llm_client`` (it unwraps the LLMResponse to plain text — passing ``router.complete``
+itself would hand an object to `clean_model_output`), and ISSUE-034's fan-out can await it. ``openai_chat`` stays as a standalone sync adapter for one-off
 scripts and the live-model test.
 
 The prompt has the five sections from the spec, in order:
