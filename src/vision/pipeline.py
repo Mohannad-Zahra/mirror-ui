@@ -10,9 +10,10 @@ import os
 import json
 from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Any, List, Optional, Tuple
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from src.vision.stage1_preprocessing import preprocess_image
+from configs.config import PDF_DPI
+from src.vision.stage1_preprocessing import load_pdf_as_image, preprocess_image
 from src.vision.stage2a_vlm import infer_elements, Qwen2VLInference
 from src.vision.stage2b_ocr import extract_text_regions
 from src.vision.stage3_fusion import orphans_to_text_blocks, run_stage3
@@ -174,11 +175,18 @@ def run_pipeline(
     detect_patterns(uir_root)
 
     uir_dir = os.path.join(output_dir, base_name)
+    original_img = None
+    if save_debug_image:
+        if input_file_path.lower().endswith(".pdf"):
+            original_img = load_pdf_as_image(input_file_path, dpi=PDF_DPI)
+        else:
+            original_img = ImageOps.exif_transpose(Image.open(input_file_path)).convert("RGB")
     uir_path, validation_report = serialize_uir(
         uir_root,
         stage1_res,
         output_dir=uir_dir,
-        save_debug_image=False,
+        save_debug_image=save_debug_image,
+        original_image=original_img,
     )
 
     # Package output payload

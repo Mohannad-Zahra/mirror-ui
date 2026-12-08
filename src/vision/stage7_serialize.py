@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple, Union
 
 from jsonschema import Draft202012Validator
+from PIL import Image, ImageDraw
 
 from configs.config import (
     BOUNDS_TOLERANCE_PX,
@@ -321,4 +322,51 @@ def serialize_uir(
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / "ui_tree.json"
     out_path.write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    if save_debug_image and original_image is not None:
+        draw_uir_overlay(original_image, scaled_root, out_dir / "debug_overlay.png")
+
     return str(out_path), report
+
+
+_DEPTH_PALETTE = (
+    "#007AFF",  # depth 0 (root)
+    "#34C759",  # depth 1
+    "#FF9500",  # depth 2
+    "#AF52DE",  # depth 3
+    "#FF3B30",  # depth 4+
+)
+
+
+def draw_uir_overlay(
+    original_image: Image.Image,
+    root: UIRNode,
+    output_path: Union[str, Path],
+) -> None:
+    """
+    Draw original-pixel-space UIR bounding boxes labeled ``id · type`` onto
+    ``original_image`` and save to ``output_path``.
+    """
+    canvas = original_image.convert("RGB").copy()
+    draw = ImageDraw.Draw(canvas)
+
+    stack: List[Tuple[UIRNode, int]] = [(root, 0)]
+    while stack:
+        node, depth = stack.pop()
+        color = _DEPTH_PALETTE[min(depth, len(_DEPTH_PALETTE) - 1)]
+        b = node.bounds
+        x0, y0 = b.x, b.y
+        x1, y1 = b.x + b.w, b.y + b.h
+        draw.rectangle([x0, y0, x1, y1], outline=color, width=2)
+
+        label = f"{node.id} · {node.type}"
+        tag_top = max(0.0, y0 - 14.0)
+        draw.rectangle([x0, tag_top, x0 + len(label) * 7 + 6, y0], fill=color)
+        draw.text((x0 + 3, tag_top + 1), label, fill="white")
+
+        for child in reversed(node.children):
+            stack.append((child, depth + 1))
+
+    out = Path(output_path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    canvas.save(out, format="PNG")

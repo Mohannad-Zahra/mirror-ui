@@ -55,6 +55,7 @@ from src.vision.stage7_serialize import (
     ValidationIssue,
     ValidationReport,
     back_scale,
+    draw_uir_overlay,
     serialize_uir,
     validate_uir,
 )
@@ -106,6 +107,7 @@ __all__ = [
     "ValidationIssue",
     "ValidationReport",
     "back_scale",
+    "draw_uir_overlay",
     "serialize_uir",
     "validate_uir",
 ]
