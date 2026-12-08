@@ -62,6 +62,10 @@ CONCURRENCY_ENV = "MIRROR_UI_CODEGEN_CONCURRENCY"
 # the page shell is `src/App.jsx` and every other component is `src/components/<Name>.jsx`
 # (the standard Vite layout — nothing sits at the repository root).
 APP_FILE = "src/App.jsx"
+# `src/App.jsx` must contain a component called `App`: a file named App exporting `Container` is
+# legal but confusing, and every Vite/React project expects the other way round. The page shell is
+# therefore always named `App`, unless componentization explicitly named the root itself.
+ROOT_COMPONENT_NAME = "App"
 COMPONENTS_DIR = "src/components"
 
 _IMPORT_LINE = re.compile(r"^\s*import\s+(\w+)\s+from\s+[\"']([^\"']+)[\"'];?\s*$", re.M)
@@ -466,6 +470,8 @@ async def generate_tree(root: Dict[str, Any], chat_for_role: ChatForRole, *,
         # A componentization entry (ISSUE-029) already named this component: that name wins, so
         # the file, the import and the RAG example all use `ProductCard`, not `Card2`.
         requested = (entries.get(uid) or {}).get("name")
+        if uid == root_uid and not requested:
+            requested = ROOT_COMPONENT_NAME
         name = component_name({"component": requested} if requested else node, taken)
         planned[uid].node["component_name"] = name
         result.component_names[uid] = name
