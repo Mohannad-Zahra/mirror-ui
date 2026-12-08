@@ -143,25 +143,12 @@ def _uir_json(subtree: Dict[str, Any]) -> str:
 
 # --- prompt assembly ---------------------------------------------------------
 
-def _format_few_shot_local(hit: Dict[str, Any]) -> str:
-    """Offline fallback if src.codegen.rag is unavailable (ISSUE-031 owns the real formatter)."""
-    kind = hit.get("component_type", "component")
-    level = hit.get("level", "component")
-    description = hit.get("description", "")
-    return (f"Here is a similar working component ({kind}, {level} level: {description}). "
-            f"Adapt it to the UIR:\n```jsx\n{hit.get('code', '')}\n```")
-
-
 def _example_text(example: Union[str, Dict[str, Any]]) -> str:
     """RAG hits come as dicts from RAGRetrievalTool (with a ready `few_shot` string); strings pass through."""
     if isinstance(example, str):
         return example
     if example.get("few_shot"):
         return str(example["few_shot"])
-    try:  # imported lazily: src.codegen.rag needs the config constants from ISSUE-030/031
-        from src.codegen.rag.retrieval import format_few_shot
-    except ImportError:
-        return _format_few_shot_local(example)
     return format_few_shot(example)
 
 
