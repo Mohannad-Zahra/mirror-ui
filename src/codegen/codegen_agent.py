@@ -165,7 +165,8 @@ def role_for(node: Dict[str, Any], *, is_root: bool = False) -> str:
 def build_codegen_prompt(subtree: Dict[str, Any], parent_code: Optional[str] = None,
                          rag_examples: Iterable[Union[str, Dict[str, Any]]] = (),
                          component: Optional[Dict[str, Any]] = None,
-                         children: Optional[Iterable[Dict[str, Any]]] = None) -> List[Dict[str, str]]:
+                         children: Optional[Iterable[Dict[str, Any]]] = None,
+                         name: Optional[str] = None) -> List[Dict[str, str]]:
     """Chat messages for one CodeGenAgent call.
 
     subtree:      the UIR node to implement (a page shell, a section, or a component template).
@@ -176,13 +177,20 @@ def build_codegen_prompt(subtree: Dict[str, Any], parent_code: Optional[str] = N
     children:     the node's children, each with a `component_name` when they are generated
                   separately (ISSUE-034 fan-out). The shell is told to render them as elements and
                   not to implement them, which is what makes the fan-in assembly link the files.
+    name:         the component name this reply must use (ISSUE-034 passes the planned name).
+                  Small models otherwise invent `TopNav`/`SiteHeader`, and the file then exports a
+                  name its own contents do not declare.
     """
     if component:
         props = ", ".join(p["name"] if isinstance(p, dict) else str(p) for p in component.get("props", []))
         task = (f"Write the reusable component `{component['name']}`"
                 + (f" with props {{{props}}}" if props else "") + ". Use the props instead of hard-coded values.")
     else:
-        task = f"Write the component for the UIR node `{subtree.get('id', 'root')}` (type: {subtree.get('type')})."
+        named = f"`{name}` " if name else ""
+        task = (f"Write the component {named}for the UIR node `{subtree.get('id', 'root')}` "
+                f"(type: {subtree.get('type')}).")
+        if name:
+            task += (f" Name the function `{name}` and end the file with `export default {name};`.")
 
     sections = [f"## Task\n{task}",
                 "## UIR\n```json\n" + _uir_json(subtree) + "\n```"]
@@ -274,7 +282,8 @@ async def generate_jsx_async(subtree: Dict[str, Any], chat: "ChatAsyncFn",
                              parent_code: Optional[str] = None,
                              rag_examples: Iterable[Union[str, Dict[str, Any]]] = (),
                              component: Optional[Dict[str, Any]] = None,
-                             children: Optional[Iterable[Dict[str, Any]]] = None) -> str:
+                             children: Optional[Iterable[Dict[str, Any]]] = None,
+                             name: Optional[str] = None) -> str:
     """Async twin of `generate_jsx` for the ADK fan-out path (ISSUE-034).
 
     `chat` is any ``async (messages) -> str`` — in the pipeline that is
@@ -283,7 +292,7 @@ async def generate_jsx_async(subtree: Dict[str, Any], chat: "ChatAsyncFn",
     produce garbage JSX. Kept async on purpose: a sync bridge would call `asyncio.run` per node and
     break a router holding one open HTTP client.
     """
-    messages = build_codegen_prompt(subtree, parent_code, rag_examples, component, children)
+    messages = build_codegen_prompt(subtree, parent_code, rag_examples, component, children, name)
     return clean_model_output(await chat(messages))
 
 
@@ -292,7 +301,8 @@ async def generate_jsx_async(subtree: Dict[str, Any], chat: "ChatAsyncFn",
 def generate_jsx(subtree: Dict[str, Any], chat: ChatFn, parent_code: Optional[str] = None,
                  rag_examples: Iterable[Union[str, Dict[str, Any]]] = (),
                  component: Optional[Dict[str, Any]] = None,
-                 children: Optional[Iterable[Dict[str, Any]]] = None) -> str:
+                 children: Optional[Iterable[Dict[str, Any]]] = None,
+                 name: Optional[str] = None) -> str:
     """One CodeGenAgent call: build the prompt, ask the model, return clean JSX."""
-    messages = build_codegen_prompt(subtree, parent_code, rag_examples, component, children)
+    messages = build_codegen_prompt(subtree, parent_code, rag_examples, component, children, name)
     return clean_model_output(chat(messages))

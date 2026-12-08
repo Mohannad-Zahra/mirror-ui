@@ -75,14 +75,19 @@ them under `## Children (generated separately)`. `FileAssemblyTool` then:
 3. records `unreferenced`: children that were imported but that the shell's JSX never uses. An
    import is not usage — that is the signal loop #1 needs to retry a dropped section;
 4. never guesses the default export — `ensure_default_export()` runs on **every** generated file,
-   including leaves that are never assembled: a file with no `export default` gets **its own**
-   component name (`export default CardsSection;`), and a *bare* export pointing at an identifier
-   the file does not declare (`export default App;` inside `Section.jsx`, a ReferenceError at
-   render) is repointed to the right name. A declaration (`export default function Whatever() {}`)
-   is left alone;
+   including leaves that are never assembled, and always points the export at an identifier the
+   file actually declares: the planned name when it is there, otherwise the first component the
+   reply declares (`const SiteHeader = () => ...` → `export default SiteHeader;`). A bare
+   `export default App;` whose `App` the file never declares is repointed the same way. A
+   declaration (`export default function Whatever() {}`) is left alone;
 5. guarantees **no orphans**: `App.jsx` reaches every generated file through imports, directly or
    via its children (acceptance criterion 3). If a component ends up unreachable — because its
    parent failed, for instance — a direct import is added to `App.jsx` and a warning is recorded.
+
+The prompt names the component too — `Write the component \`CardsSection\` for the UIR node
+\`cards_section\` ... Name the function \`CardsSection\` and end the file with
+\`export default CardsSection;\`` — so the rename-then-forget case is rare before the repair above
+has to run.
 
 ## Prompt consistency
 
