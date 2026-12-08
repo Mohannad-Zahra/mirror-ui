@@ -8,7 +8,7 @@ element.
 """
 
 import logging
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from configs.config import (
     IOU_AMBIGUITY_MARGIN,
@@ -16,7 +16,7 @@ from configs.config import (
     IOU_ORPHAN_THRESHOLD,
     TEXT_SAME_LINE_Y_TOLERANCE_PX,
 )
-from src.common.types import EnrichedUIElement, TextRegion, UIElement
+from src.common.types import EnrichedUIElement, Stage2AResult, StyleHints, TextRegion, UIElement
 from src.vision.geometry import area, center, overlap_ratio
 
 log = logging.getLogger(__name__)
@@ -152,3 +152,40 @@ def fuse_elements(
 
     orphans = [regions[j] for j in orphan_idxs]
     return enriched, orphans
+
+
+def orphans_to_text_blocks(
+    orphans: Sequence[TextRegion],
+    taken_ids: Optional[Iterable[str]] = None,
+) -> List[EnrichedUIElement]:
+    """Convert unmatched OCR regions into standalone ``text_block`` elements."""
+    used = set(taken_ids or ())
+    blocks: List[EnrichedUIElement] = []
+    idx = 0
+    for region in orphans:
+        while f"text_{idx}" in used:
+            idx += 1
+        eid = f"text_{idx}"
+        used.add(eid)
+        idx += 1
+        blocks.append(
+            EnrichedUIElement(
+                id=eid,
+                type="text_block",
+                bounds=region.bounds,
+                style_hints=StyleHints(),
+                text=region.text,
+                child_text_nodes=[],
+            )
+        )
+    return blocks
+
+
+def run_stage3(
+    stage2a_result: Stage2AResult,
+    stage2b_regions: Sequence[TextRegion],
+) -> Tuple[List[EnrichedUIElement], List[TextRegion]]:
+    """
+    Stage 3 entry point: fuse Stage 2A elements with Stage 2B OCR text regions.
+    """
+    return fuse_elements(stage2a_result.elements, stage2b_regions)

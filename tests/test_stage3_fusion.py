@@ -1,8 +1,14 @@
 """Unit tests for Stage 3 spatial fusion (ISSUE-012)."""
 
-from src.common.types import BoundingBox, StyleHints, TextRegion, UIElement
+from src.common.types import BoundingBox, Stage2AResult, StyleHints, TextRegion, UIElement
 from src.vision.geometry import area, intersection, iou, overlap_ratio
-from src.vision.stage3_fusion import assign_regions, fuse_elements, overlap_matrix
+from src.vision.stage3_fusion import (
+    assign_regions,
+    fuse_elements,
+    orphans_to_text_blocks,
+    overlap_matrix,
+    run_stage3,
+)
 
 
 def _el(eid: str, etype: str, x: float, y: float, w: float, h: float) -> UIElement:
@@ -92,3 +98,44 @@ def test_duplicate_vlm_ids_are_deduplicated():
     e2 = _el("btn", "button", 60, 0, 50, 30)
     enriched, _ = fuse_elements([e1, e2], [])
     assert [e.id for e in enriched] == ["btn", "btn_2"]
+
+
+def test_enriched_ui_element_to_dict_matches_uir_fields():
+    btn = _el("btn_0", "button", 10, 20, 100, 40)
+    enriched, _ = fuse_elements([btn], [_tr("Go", 20, 25, 40, 20)])
+    d = enriched[0].to_dict()
+    assert set(d) == {"id", "type", "bounds", "style_hints", "text", "child_text_nodes"}
+    assert d["text"] == "Go"
+    assert d["child_text_nodes"] == []
+
+
+def test_run_stage3_integration_3_elements_5_regions():
+    stage2a = Stage2AResult(
+        elements=[
+            _el("card_0", "card", 0, 0, 300, 200),
+            _el("btn_0", "button", 20, 140, 120, 40),
+            _el("icon_0", "icon", 250, 10, 30, 30),
+        ]
+    )
+    regions = [
+        _tr("Welcome", 20, 20, 100, 24),       # card_0
+        _tr("Back", 125, 22, 60, 24),          # card_0 (same line as Welcome -> "Welcome Back")
+        _tr("Click", 30, 148, 80, 22),         # ambiguous card_0 vs btn_0 -> btn_0 (smaller)
+        _tr("Subtitle", 20, 60, 120, 20),      # card_0 (different line -> child_text_nodes!)
+        _tr("Copyright", 10, 300, 150, 20),    # orphan
+    ]
+    # Note: Welcome (y_center=32), Back (y_center=34), Subtitle (y_center=70) -> spread > 5px
+    # so card_0 gets 3 child_text_nodes ordered by (y, x).
+    enriched, orphans = run_stage3(stage2a, regions)
+    assert len(enriched) == 3
+    assert enriched[0].text is None
+    assert [n.text for n in enriched[0].child_text_nodes] == ["Welcome", "Back", "Subtitle"]
+    assert enriched[1].text == "Click"
+    assert enriched[2].text is None
+    assert [o.text for o in orphans] == ["Copyright"]
+
+    blocks = orphans_to_text_blocks(orphans, taken_ids=[e.id for e in enriched])
+    assert len(blocks) == 1
+    assert blocks[0].type == "text_block"
+    assert blocks[0].text == "Copyright"
+    assert blocks[0].id == "text_0"
