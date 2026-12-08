@@ -123,6 +123,15 @@ def test_only_the_reported_comma_is_removed():
     assert 'className="p-4" id="x"' in fixed
 
 
+def test_a_parser_that_points_one_past_the_comma_still_works():
+    """Backup position: `col` one *after* the comma means the comma is at `col - 2`."""
+    offset = TRAILING_COMMA.index('",') + 1
+    assert TRAILING_COMMA[offset] == ","
+    after = error_at(TRAILING_COMMA, offset + 1)      # points at the space following the comma
+    assert classify_error(after, TRAILING_COMMA) == AUTO_FIXABLE
+    assert fix_attribute_commas(TRAILING_COMMA, [after])[1] == 1
+
+
 def test_a_comma_inside_an_expression_container_is_never_removed():
     source = 'export default function E(){ return <div data-x={f(1, 2)} y="1">x</div>; }'
     offset = source.index("(1, 2)") + 2
@@ -336,13 +345,22 @@ def test_repair_rounds_count_every_attempt():
 
 
 def test_the_adk_counter_makes_needs_repair_terminal_at_max_attempts():
-    """AC 4 has to hold inside ADK too: `validate_files` alone can only ever say `needs_repair`."""
-    status, attempts = STATUS_NEEDS_REPAIR, 0
-    for _ in range(MAX_REPAIR_ATTEMPTS - 1):
+    """AC 4 has to hold inside ADK too: `validate_files` alone can only ever say `needs_repair`.
+
+    Every `needs_repair` pass is one repair, so `MAX_REPAIR_ATTEMPTS` must leave room for exactly
+    that many repairs — the first pass is not a failed attempt, it is the one that asks for the
+    first fix. `>=` here cost one repair of the three.
+    """
+    status, attempts, repairs = STATUS_NEEDS_REPAIR, 0, 0
+    while True:
         status, attempts = advance_status(status, attempts)
-        assert status == STATUS_NEEDS_REPAIR
-    status, attempts = advance_status(status, attempts)
-    assert (status, attempts) == (STATUS_SYNTAX_FAILED, MAX_REPAIR_ATTEMPTS)
+        if status == STATUS_SYNTAX_FAILED:
+            break
+        repairs += 1
+        assert repairs <= MAX_REPAIR_ATTEMPTS
+
+    assert repairs == MAX_REPAIR_ATTEMPTS == 3
+    assert attempts == MAX_REPAIR_ATTEMPTS + 1
 
 
 def test_a_passing_pass_resets_the_adk_counter():

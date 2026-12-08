@@ -88,8 +88,11 @@ keeps the `LoopAgent` spinning until *its* limit and the last status anyone sees
 `needs_repair`, so acceptance criterion 4 held only outside ADK.
 
 `advance_status(status, attempts)` fixes that: `needs_repair` bumps `repair_attempts` in session
-state, at `MAX_REPAIR_ATTEMPTS` the status becomes `syntax_failed` and the pass escalates; any
-clean pass resets the counter, so the next page starts fresh. It is a plain function in
+state, and once `MAX_REPAIR_ATTEMPTS` repairs have been asked for and the file is still broken the
+status becomes `syntax_failed` and the pass escalates; any clean pass resets the counter, so the
+next page starts fresh. The comparison is `attempts > max_attempts`: the first `needs_repair` pass
+is the one that asks for the *first* repair, not a failed attempt — `>=` silently allowed two
+repairs where three were configured. It is a plain function in
 `syntax_gate.py` precisely so it can be tested without ADK installed
 (`test_the_adk_counter_makes_needs_repair_terminal_at_max_attempts`).
 
@@ -124,3 +127,63 @@ outcome = await run_syntax_loop(result.files, repair, max_iterations=3)
 In ADK, `JSXValidatorAgent` reads `codegen_files` from session state, writes back the fixed content,
 stores `validation_status`, and escalates only on a terminal status so a `LoopAgent` gives
 `RepairAgent` its turn.
+
+---
+
+# RepairAgent (ISSUE-036 / GitHub #37)
+
+`src/codegen/repair.py` is the model half of the loop: it takes the failing file plus its exact
+Babel errors, asks for a minimal fix, and refuses anything that looks like a rewrite.
+
+```python
+from src.codegen.repair import make_repair
+from src.codegen.syntax_gate import run_syntax_loop
+
+outcome = await run_syntax_loop(files, make_repair(lambda role: chat_for(router, role)),
+                                max_iterations=MAX_REPAIR_ATTEMPTS)
+```
+
+## Prompt
+
+The file is shown **with line numbers** (`4|       <p>expensive`), so `line 4, col 6` in the error
+list is unambiguous, and the model is told to return the file without them. The system prompt is
+blunt about scope:
+
+> Fix ONLY the errors listed. Change nothing else: no renaming, no reformatting, no new imports, no
+> comments, no "improvements". Keep every line that is not implicated by an error byte-identical.
+
+The reply goes through `clean_model_output()` (fences, prose) and `strip_line_numbers()` (models
+echo the numbering surprisingly often).
+
+## Three guards
+
+| guard | rejects when | why |
+| --- | --- | --- |
+| unchanged | the reply is the same file | a failed attempt, not a repair |
+| too much change | the repair rewrote more than `max(30% of the lines, 3 lines)` | acceptance criterion 2: a repair that rewrites the component is not a repair |
+| out of scope (`enforce_window=True`) | a changed line is further than `window` (3) lines from any reported error | stops a "fix" that quietly restyles the component |
+
+How much the repair changed is measured as `changed_extent()`: for every changed block, the longer
+of the two sides. Counting only original lines made an insertion cost one line whatever its size,
+so a model could paste twelve new lines into a 23-line file, score 0.04 and pass. The *window*
+check still speaks original line numbers (a line the model added has none).
+
+The percentage is the intent, but it needs a floor: fan-out produces many 3–6 line leaf
+components, where a single changed line is already 33% — a correct one-line fix was rejected.
+`change_allowance()` returns `max(30% of the lines, MIN_CHANGED_LINES = 3)`.
+
+A rejected reply is **not applied**; it counts as a failed attempt, so a model that keeps rewriting
+the file ends in `status="syntax_failed"` rather than shipping a page nobody reviewed.
+
+## Model
+
+`make_repair(chat_for_role, role="repair")` uses the `repair` routing role from ISSUE-032 — the 7B
+on `--profile benchmark`, the 3B on `--profile laptop`. No tool calls: the router refuses to build a
+tool-calling payload, and the prompt asks for plain text.
+
+## ADK
+
+`RepairAgent` reads `validation_errors` (structured: `line`/`col`/`code`/`message`) and `codegen_files` from session state, applies the accepted
+repairs, and leaves the session open so `JSXValidatorAgent` runs again in the same `LoopAgent`
+iteration. `build_repair_agent(chat_for_role)` binds the model seam, since ADK builds agents from
+the class and a pydantic field cannot hold a callable.
