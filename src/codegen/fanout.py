@@ -70,6 +70,13 @@ _EXPORT_DEFAULT = re.compile(r"^\s*export\s+default\s+", re.M)
 # file. `export default function App() {}` is a declaration and is never touched.
 _EXPORT_DEFAULT_BARE = re.compile(r"^\s*export\s+default\s+([A-Za-z_$][\w$]*)\s*;?\s*$", re.M)
 _DECLARATION_KEYWORDS = ("function", "class", "async")
+# A component declaration the file may use instead of the name we asked for: PascalCase for
+# `function TopNav(...)` and `const SiteHeader = (...)`, per React convention.
+_COMPONENT_DECL = re.compile(
+    r"^\s*(?:async\s+)?(?:function\s+([A-Z]\w*)|(?:const|let|var)\s+([A-Z]\w*)\s*=|class\s+([A-Z]\w*))",
+    re.M)
+_ANY_DECL = re.compile(
+    r"^\s*(?:async\s+)?(?:function\s+([A-Za-z_$][\w$]*)|class\s+([A-Za-z_$][\w$]*))", re.M)
 _PASCAL_SPLIT = re.compile(r"[^A-Za-z0-9]+")
 
 ChatForRole = Callable[[str], Callable[[List[Dict[str, str]]], Awaitable[str]]]
@@ -247,6 +254,25 @@ def _is_declared(code: str, name: str) -> bool:
     return re.search(pattern, code, re.M) is not None
 
 
+def export_target(code: str, name: str) -> str:
+    """The identifier `export default` should point at.
+
+    The model does not have to call its component what we asked for: `const SiteHeader = () => ...`
+    and `function TopNav() {}` both appear in practice. Prefer the requested name when the file
+    declares it, otherwise the first component the file declares, otherwise the requested name
+    (which then produces a visible, greppable mistake rather than a silent crash).
+    """
+    if _is_declared(code, name):
+        return name
+    m = _COMPONENT_DECL.search(code)
+    if m:
+        return next(g for g in m.groups() if g)
+    m = _ANY_DECL.search(code)
+    if m:
+        return next(g for g in m.groups() if g)
+    return name
+
+
 def ensure_default_export(code: str, name: str) -> Tuple[str, Optional[str]]:
     """Guarantee that a generated file default-exports **its own** component.
 
@@ -258,16 +284,19 @@ def ensure_default_export(code: str, name: str) -> Tuple[str, Optional[str]]:
     Returns the code and a warning when it had to repair something.
     """
     if not _EXPORT_DEFAULT.search(code):
-        return (code.rstrip() + f"\n\nexport default {name};\n",
-                f"no `export default`; appended `export default {name};`")
+        target = export_target(code, name)
+        note = "" if target == name else f" (the file declares `{target}`, not `{name}`)"
+        return (code.rstrip() + f"\n\nexport default {target};\n",
+                f"no `export default`; appended `export default {target};`{note}")
 
     bare = _EXPORT_DEFAULT_BARE.search(code)
     if bare:
         ident = bare.group(1)
-        if ident not in _DECLARATION_KEYWORDS and ident != name and not _is_declared(code, ident):
-            fixed = code[:bare.start()] + f"export default {name};" + code[bare.end():]
+        if ident not in _DECLARATION_KEYWORDS and not _is_declared(code, ident):
+            target = export_target(code, name)
+            fixed = code[:bare.start()] + f"export default {target};" + code[bare.end():]
             return (fixed,
-                    f"default export pointed at undefined `{ident}`; repointed to `{name}`")
+                    f"default export pointed at undefined `{ident}`; repointed to `{target}`")
     return code, None
 
 
@@ -459,7 +488,8 @@ async def generate_tree(root: Dict[str, Any], chat_for_role: ChatForRole, *,
                         for c in children_of_split(node, planned)]
                 code = await generate_jsx_async(
                     prompt_node(node, planned), chat_for_role(role), parent_code=parent_code,
-                    rag_examples=examples, component=entries.get(uid), children=kids)
+                    rag_examples=examples, component=entries.get(uid), children=kids,
+                    name=result.component_names[uid])
             except Exception as exc:  # one bad child must not sink the page
                 result.failures[uid] = f"{type(exc).__name__}: {exc}"
                 emit("node_failed", {"node_id": uid, "error": result.failures[uid]})

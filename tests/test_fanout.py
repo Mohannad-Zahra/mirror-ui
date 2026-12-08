@@ -97,7 +97,7 @@ class Recorder:
 
 
 def _node_from_prompt(prompt):
-    m = re.search(r"Write the component for the UIR node `([^`]+)`", prompt)
+    m = re.search(r"Write the component (?:`[^`]+` )?for the UIR node `([^`]+)`", prompt)
     if m:
         return m.group(1)
     m = re.search(r'^## UIR\n```json\n(.*?)\n```', prompt, re.S | re.M)
@@ -287,7 +287,10 @@ def test_a_component_with_no_children_still_gets_a_default_export():
 
     for path, code in result.files.items():
         assert "export default" in code, f"{path} ships without a default export"
-    assert "export default BrandMark;" in result.files["src/components/BrandMark.jsx"]
+    # The model named its function X, so the export points at X — not at BrandMark, which the
+    # file never declares.
+    mark = result.files["src/components/BrandMark.jsx"]
+    assert "export default X;" in mark
 
 
 def test_bogus_bare_default_export_is_repointed():
@@ -298,6 +301,62 @@ def test_bogus_bare_default_export_is_repointed():
     assert not [p for p, c in result.files.items() if "export default App;" in c]
     assert "export default CardsSection;" in result.files["src/components/CardsSection.jsx"]
     assert any("repointed" in w for w in result.warnings)
+
+
+def test_a_renamed_arrow_component_is_exported_under_its_own_name():
+    """`const SiteHeader = () => ...` with no export: `export default Header;` would not exist."""
+    from src.codegen.fanout import ensure_default_export
+
+    code, warning = ensure_default_export("const SiteHeader = () => <div />;", "Header")
+    assert code.strip().endswith("export default SiteHeader;")
+    assert warning and "SiteHeader" in warning
+
+
+def test_a_renamed_function_component_is_exported_under_its_own_name():
+    from src.codegen.fanout import ensure_default_export
+
+    code, _ = ensure_default_export("function TopNav() { return <div />; }", "Header")
+    assert code.strip().endswith("export default TopNav;")
+
+
+def test_a_bogus_export_is_repointed_at_a_declared_component():
+    from src.codegen.fanout import ensure_default_export
+
+    code, warning = ensure_default_export(
+        "function TopNav(){ return <div />; }\n\nexport default App;", "Header")
+    assert "export default TopNav;" in code
+    assert "App" not in code
+    assert warning and "TopNav" in warning
+
+
+def test_export_target_falls_back_sensibly():
+    from src.codegen.fanout import export_target
+
+    assert export_target("const Hero = () => null;", "Header") == "Hero"
+    assert export_target("function header(){ return 1; }", "Header") == "header"
+    assert export_target("// only a comment", "Header") == "Header"
+    assert export_target("function Header(){}", "Header") == "Header"
+
+
+def test_the_prompt_names_the_component_to_write():
+    """Telling the model the name makes the rename-then-forget-the-export case rare."""
+    rec = Recorder()
+    run(generate_tree(THREE_CARDS, rec))
+    prompt = next(c[2][-1]["content"] for c in rec.calls if c[1] == "cards_section")
+    assert "Write the component `CardsSection` for the UIR node `cards_section`" in prompt
+    assert "export default CardsSection" in prompt
+
+
+def test_every_file_exports_a_name_it_actually_declares():
+    """End to end: whatever the model calls its component, the export must resolve."""
+    body = lambda n: f"function Model{n}(){{ return <div />; }}"   # renamed, no export
+    result = run(generate_tree(THREE_CARDS, Recorder(body=body)))
+
+    for path, code in result.files.items():
+        imported = re.search(r"export default ([A-Za-z_$][\w$]*);", code)
+        assert imported, f"{path} has no default export"
+        assert re.search(rf"function {re.escape(imported.group(1))}\b", code), \
+            f"{path} exports {imported.group(1)} but never declares it"
 
 
 def test_a_declared_default_export_is_left_alone():
