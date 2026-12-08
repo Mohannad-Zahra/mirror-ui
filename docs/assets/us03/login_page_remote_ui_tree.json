@@ -1,0 +1,159 @@
+{
+  "schema_version": "1.0.0",
+  "modality": "screenshot",
+  "image_dimensions": {
+    "width": 1600,
+    "height": 1000
+  },
+  "root": {
+    "id": "elem_0",
+    "type": "card",
+    "bounds": {
+      "x": 425.0,
+      "y": 225.0,
+      "w": 750.0,
+      "h": 775.0
+    },
+    "text": null,
+    "child_text_nodes": [],
+    "style_hints": {
+      "background": null,
+      "border": null,
+      "rounded": null,
+      "shadow": "sm"
+    },
+    "direction": "column",
+    "gap": "medium",
+    "align": "start",
+    "justify": "end",
+    "parent_id": null,
+    "children": [
+      {
+        "id": "elem_1",
+        "type": "input",
+        "bounds": {
+          "x": 456.25,
+          "y": 400.0,
+          "w": 718.75,
+          "h": 50.0
+        },
+        "text": null,
+        "child_text_nodes": [],
+        "style_hints": {
+          "background": null,
+          "border": "solid",
+          "rounded": "md",
+          "shadow": null
+        },
+        "direction": "none",
+        "gap": "none",
+        "align": "start",
+        "justify": "start",
+        "parent_id": "elem_0",
+        "children": [],
+        "repeated_pattern": null
+      },
+      {
+        "id": "elem_2",
+        "type": "input",
+        "bounds": {
+          "x": 456.25,
+          "y": 543.75,
+          "w": 718.75,
+          "h": 50.0
+        },
+        "text": null,
+        "child_text_nodes": [],
+        "style_hints": {
+          "background": null,
+          "border": "solid",
+          "rounded": "md",
+          "shadow": null
+        },
+        "direction": "none",
+        "gap": "none",
+        "align": "start",
+        "justify": "start",
+        "parent_id": "elem_0",
+        "children": [],
+        "repeated_pattern": null
+      },
+      {
+        "id": "elem_3",
+        "type": "button",
+        "bounds": {
+          "x": 456.25,
+          "y": 712.5,
+          "w": 718.75,
+          "h": 50.0
+        },
+        "text": null,
+        "child_text_nodes": [],
+        "style_hints": {
+          "background": "#007bff",
+          "border": "none",
+          "rounded": "md",
+          "shadow": "sm"
+        },
+        "direction": "none",
+        "gap": "none",
+        "align": "start",
+        "justify": "start",
+        "parent_id": "elem_0",
+        "children": [],
+        "repeated_pattern": null
+      },
+      {
+        "id": "elem_4",
+        "type": "button",
+        "bounds": {
+          "x": 456.25,
+          "y": 862.5,
+          "w": 718.75,
+          "h": 50.0
+        },
+        "text": null,
+        "child_text_nodes": [],
+        "style_hints": {
+          "background": "#007bff",
+          "border": "none",
+          "rounded": "md",
+          "shadow": "sm"
+        },
+        "direction": "none",
+        "gap": "none",
+        "align": "start",
+        "justify": "start",
+        "parent_id": "elem_0",
+        "children": [],
+        "repeated_pattern": null
+      },
+      {
+        "id": "elem_5",
+        "type": "button",
+        "bounds": {
+          "x": 456.25,
+          "y": 912.5,
+          "w": 718.75,
+          "h": 50.0
+        },
+        "text": null,
+        "child_text_nodes": [],
+        "style_hints": {
+          "background": "#007bff",
+          "border": "none",
+          "rounded": "md",
+          "shadow": "sm"
+        },
+        "direction": "none",
+        "gap": "none",
+        "align": "start",
+        "justify": "start",
+        "parent_id": "elem_0",
+        "children": [],
+        "repeated_pattern": null
+      }
+    ],
+    "repeated_pattern": null
+  }
+}

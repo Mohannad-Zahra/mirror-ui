@@ -71,15 +71,27 @@ TEXT_SAME_LINE_Y_TOLERANCE_PX = 5
 
 # --- Stage 4: Containment ----------------------------------------------------
 # intersection / child_area >= this assigns a parent.
-# PROVISIONAL: final value comes from the RICO grid search (UQ-03 / ISSUE-016).
-CONTAINMENT_THRESHOLD = 0.8
+# Calibrated via grid search on 200 RICO samples (UQ-03 / ISSUE-016, mean TED = 1.9350;
+# see docs/calibration/containment.json).
+CONTAINMENT_THRESHOLD = 0.75
 
 # --- Stage 5: Layout ---------------------------------------------------------
-# Gap label cut-offs in px: < 4 "none", < 12 "small", < 28 "medium", else "large".
-# PROVISIONAL: calibrated on RICO (UQ-04 / ISSUE-019).
-GAP_THRESHOLDS_PX = (4, 12, 28)
+# Gap label cut-offs in px: < 11 "none", < 37 "small", < 91 "medium", else "large".
+# Calibrated via Jenks natural breaks (k=4) on 200 RICO samples / 208 containers
+# (UQ-04 / ISSUE-019; see docs/calibration/gaps.json).
+GAP_THRESHOLDS_PX = (11, 37, 91)
 # Coefficient-of-variation cut-off for row/column classification (ISSUE-017).
 DIRECTION_CV_THRESHOLD = 0.3
+# Centres within this fraction of mean element size fall in the same grid band (ISSUE-017).
+GRID_BAND_TOLERANCE = 0.5
+# std(edge) / mean(cross-size) below this = aligned on that edge (ISSUE-018).
+ALIGN_CV_THRESHOLD = 0.1
+# Leading/trailing space <= this fraction of parent extent = touches edge (ISSUE-018).
+JUSTIFY_EDGE_TOLERANCE_RATIO = 0.05
+
+# --- Stage 7: UIR Validation & Serialization ---------------------------------
+# Rounding slack (px) before clamping back-scaled boxes to original image bounds (ISSUE-023).
+BOUNDS_TOLERANCE_PX = 1.0
 
 # Semantic label vocabularies (synced with docs/schemas/ui_tree.schema.json)
 MODALITY_VOCABULARY = ("screenshot", "wireframe", "sketch")
