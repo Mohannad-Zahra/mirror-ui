@@ -60,13 +60,13 @@ SCHEMA_VERSION = "1.0.0"
 CONFIDENCE_THRESHOLD_OCR = 0.6
 
 # --- Stage 3: Spatial fusion -------------------------------------------------
-# IoU >= this value assigns an OCR region to a VLM element (spec 2.2, Stage 3).
+# Overlap ratio (intersection / text_area) >= this assigns an OCR region to a VLM element.
 IOU_ASSIGNMENT_THRESHOLD = 0.5
-# An OCR region whose best IoU is below this becomes an orphaned text node.
+# An OCR region whose best overlap ratio is below this is definitely orphaned (0.3-0.5 also orphaned).
 IOU_ORPHAN_THRESHOLD = 0.3
-# If the top-two IoUs differ by <= this margin, prefer the smaller element.
+# If the top-two overlap ratios differ by <= this margin, prefer the smaller element.
 IOU_AMBIGUITY_MARGIN = 0.05
-# OCR regions in one element with Y-centre variance below this (px) are one line.
+# OCR regions in one element with Y-centre spread <= this (px) are merged into one line.
 TEXT_SAME_LINE_Y_TOLERANCE_PX = 5
 
 # --- Stage 4: Containment ----------------------------------------------------
