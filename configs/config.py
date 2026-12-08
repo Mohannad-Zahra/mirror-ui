@@ -83,6 +83,10 @@ GAP_THRESHOLDS_PX = (4, 12, 28)
 DIRECTION_CV_THRESHOLD = 0.3
 # Centres within this fraction of mean element size fall in the same grid band (ISSUE-017).
 GRID_BAND_TOLERANCE = 0.5
+# std(edge) / mean(cross-size) below this = aligned on that edge (ISSUE-018).
+ALIGN_CV_THRESHOLD = 0.1
+# Leading/trailing space <= this fraction of parent extent = touches edge (ISSUE-018).
+JUSTIFY_EDGE_TOLERANCE_RATIO = 0.05
 
 # Semantic label vocabularies (synced with docs/schemas/ui_tree.schema.json)
 MODALITY_VOCABULARY = ("screenshot", "wireframe", "sketch")
