@@ -71,8 +71,9 @@ TEXT_SAME_LINE_Y_TOLERANCE_PX = 5
 
 # --- Stage 4: Containment ----------------------------------------------------
 # intersection / child_area >= this assigns a parent.
-# PROVISIONAL: final value comes from the RICO grid search (UQ-03 / ISSUE-016).
-CONTAINMENT_THRESHOLD = 0.8
+# Calibrated via grid search on 200 RICO samples (UQ-03 / ISSUE-016, mean TED = 1.9350;
+# see docs/calibration/containment.json).
+CONTAINMENT_THRESHOLD = 0.75
 
 # --- Stage 5: Layout ---------------------------------------------------------
 # Gap label cut-offs in px: < 4 "none", < 12 "small", < 28 "medium", else "large".

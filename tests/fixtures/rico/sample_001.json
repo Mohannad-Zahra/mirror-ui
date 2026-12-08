@@ -1,0 +1,47 @@
+{
+  "bounds": [0, 0, 1440, 2560],
+  "componentLabel": "Drawer",
+  "children": [
+    {
+      "bounds": [0, 0, 1440, 200],
+      "componentLabel": "Toolbar",
+      "children": [
+        {
+          "bounds": [40, 60, 400, 140],
+          "componentLabel": "Text",
+          "text": "Home",
+          "children": []
+        },
+        {
+          "bounds": [1260, 50, 1380, 150],
+          "componentLabel": "Icon",
+          "children": []
+        }
+      ]
+    },
+    {
+      "bounds": [40, 240, 1400, 740],
+      "componentLabel": "Card",
+      "children": [
+        {
+          "bounds": [80, 280, 1360, 360],
+          "componentLabel": "Text",
+          "text": "Title",
+          "children": []
+        },
+        {
+          "bounds": [80, 400, 1360, 480],
+          "componentLabel": "Text",
+          "text": "Subtitle",
+          "children": []
+        },
+        {
+          "bounds": [80, 540, 400, 660],
+          "componentLabel": "Text Button",
+          "text": "Open",
+          "children": []
+        }
+      ]
+    }
+  ]
+}

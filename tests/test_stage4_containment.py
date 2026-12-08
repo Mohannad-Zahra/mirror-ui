@@ -108,6 +108,16 @@ def test_identical_bounding_boxes_cycle_resolves_to_siblings_and_logs(caplog):
     assert set(visited) == {"outer", "dup_a", "dup_b"}
 
 
+def test_three_identical_boxes_cycle_terminates():
+    outer = _el("outer", "section", 0, 0, 500, 400)
+    a = _el("a", "card", 50, 50, 200, 150)
+    b = _el("b", "card", 50, 50, 200, 150)
+    c = _el("c", "card", 50, 50, 200, 150)
+    root = build_containment_tree([outer, a, b, c], (500, 400))
+    assert root.id == "outer"
+    assert {n.id for n in root.children} == {"a", "b", "c"}
+
+
 def test_overlapping_non_containing_elements_are_siblings():
     outer = _el("outer", "section", 0, 0, 500, 400)
     left = _el("left", "card", 20, 50, 200, 150)

@@ -127,21 +127,28 @@ def resolve_cycles(
     by_id = {el.id: el for el in elements}
     areas = {el.id: area(el.bounds) for el in elements}
     idx_map = {el.id: idx for idx, el in enumerate(elements)}
+    # Never re-introduce a parent edge that already participated in a cycle.
+    banned_parents: Dict[str, Set[str]] = {el.id: {el.id} for el in elements}
 
     while True:
         cycles = detect_cycles(resolved)
         if not cycles:
             break
         for cycle in cycles:
-            cycle_set: Set[str] = set(cycle)
+            for member_id in cycle:
+                old_pid = resolved.get(member_id)
+                if old_pid is not None:
+                    banned_parents[member_id].add(old_pid)
+                banned_parents[member_id].update(cycle)
             for member_id in cycle:
                 member = by_id[member_id]
                 member_area = areas[member_id]
+                banned = banned_parents[member_id]
                 best_pid: Optional[str] = None
                 best_area = float("inf")
                 best_idx = len(elements)
                 for cand in elements:
-                    if cand.id in cycle_set:
+                    if cand.id in banned:
                         continue
                     cand_area = areas[cand.id]
                     if cand_area < member_area:
