@@ -72,6 +72,13 @@ SYSTEM_PROMPT = (
     "- Hex colors in style_hints become arbitrary values, e.g. background \"#2563eb\" -> bg-[#2563eb].\n"
     "- A node of type `component_list` renders its `component` once per entry in `items`, using "
     "items.map(...) with each item's `props`.\n"
+    "- Tag every element that comes from a UIR node with that node's `id`, copied exactly: "
+    '<button data-uir-id="btn_signup" className="...">. Never invent an id, never change one, and '
+    "never put one on an element that has no UIR node (a divider or wrapper you add yourself).\n"
+    "- An element rendered once per `items` entry belongs to that entry's node, not to the list "
+    "node: the component takes the id as a prop named `uirId` and puts it on its root element — "
+    '`function ProductCard({ uirId, title })` with `<div data-uir-id={uirId}>` — and the list '
+    "passes it with `uirId={item.node_id}`.\n"
     "Label -> Tailwind mapping:\n"
     + "\n".join(f"- {field}: " + ", ".join(f"{k} -> {v}" for k, v in m.items()) for field, m in TAILWIND_MAP.items())
 )
