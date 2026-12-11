@@ -3,8 +3,10 @@
 //
 // Contract (one JSON object in, one JSON object out):
 //   stdin : {"url": "...", "viewport_width": 1280, "viewport_height": 800,
-//            "output_path": "shot.png", "timeout_ms": 30000, "full_page": false}
-//   stdout: {"screenshot_path": "...", "width": 1280, "height": 800, "navigation_ms": 812}
+//            "output_path": "shot.png", "timeout_ms": 30000, "full_page": false,
+//            "collect_boxes": false}
+//   stdout: {"screenshot_path": "...", "width": 1280, "height": 800, "navigation_ms": 812,
+//            "boxes": {"header": {"x": 0, "y": 0, "w": 1280, "h": 64}}}   // with collect_boxes
 //           {"error": "timeout", "detail": "..."}                    -> exit 1, no file written
 //
 // Why `networkidle` and then some: React renders after the JS bundle runs, so `load` is too early
@@ -74,6 +76,29 @@ async function isMounted(page) {
   });
 }
 
+async function readBoxes(page) {
+  return page.evaluate(() => {
+    const out = {};
+    const duplicates = [];
+    for (const element of document.querySelectorAll("[data-uir-id]")) {
+      const id = element.dataset.uirId;
+      if (!id) continue;
+      if (Object.prototype.hasOwnProperty.call(out, id)) {
+        duplicates.push(id);                       // a tag written twice: the first one is the node
+        continue;
+      }
+      const rect = element.getBoundingClientRect();
+      out[id] = {
+        x: rect.left + window.scrollX,
+        y: rect.top + window.scrollY,
+        w: rect.width,
+        h: rect.height,
+      };
+    }
+    return { boxes: out, duplicates };
+  });
+}
+
 async function waitForRenderedPage(page, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -122,6 +147,8 @@ async function main() {
   const fullPage = Boolean(request.full_page ?? request.fullPage);
   // Off by default: in this pipeline a blank page is a failure, not a design.
   const allowBlank = Boolean(request.allow_blank ?? request.allowBlank);
+  // Opt-in: the correction loop (ISSUE-041) needs the boxes, a plain screenshot request does not.
+  const collectBoxes = Boolean(request.collect_boxes ?? request.collectBoxes);
 
   let browser = null;
   const startedAt = Date.now();
@@ -175,6 +202,11 @@ async function main() {
     }
     const navigationMs = Date.now() - navigationStart;
 
+    // ISSUE-041 asks the page where things actually landed: one box per `[data-uir-id]`, in document
+    // coordinates. Read here, while the page is open — a second boot would cost another Vite start
+    // and could photograph a different render.
+    const boxes = collectBoxes ? await readBoxes(page) : null;
+
     await page.screenshot({ path: target, fullPage, animations: "disabled" });
     await browser.close();
     browser = null;
@@ -203,6 +235,10 @@ async function main() {
         navigation_ms: navigationMs,
         renders,
         mounted: true,
+        ...(boxes
+          ? { boxes: boxes.boxes, box_count: Object.keys(boxes.boxes).length,
+              duplicate_ids: boxes.duplicates }
+          : {}),
       },
       0,
     );

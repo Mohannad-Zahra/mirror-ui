@@ -81,6 +81,7 @@ class RenderOutcome:
     width: Optional[int] = None       # the PNG's real width
     height: Optional[int] = None      # the PNG's real height (the content's, when full_page)
     viewport: Optional[Viewport] = None   # what was asked for
+    boxes: Dict[str, Any] = field(default_factory=dict)   # node id -> {x, y, w, h} from the DOM
     error: Optional[str] = None
     detail: str = ""
     stderr: str = ""
@@ -102,6 +103,7 @@ class RenderOutcome:
             "render_height": self.height,
             "render_viewport_width": self.viewport[0] if self.viewport else self.width,
             "render_viewport_height": self.viewport[1] if self.viewport else self.height,
+            "render_boxes": dict(self.boxes),
             "render_error": self.error,
             "render_detail": self.detail,
             "render_stderr": self.stderr,
@@ -257,7 +259,8 @@ async def _drain_stderr(proc: "asyncio.subprocess.Process") -> str:
 
 async def render_staged(project_dir: Path, *, viewport: Viewport = DEFAULT_VIEWPORT,
                         screenshot_path: Path, timeout_ms: int = DEFAULT_TIMEOUT_MS,
-                        full_page: bool = False, launcher: Optional[Launcher] = None,
+                        full_page: bool = False, collect_boxes: bool = False,
+                        launcher: Optional[Launcher] = None,
                         shooter: Optional[Shooter] = None) -> RenderOutcome:
     """Boot, shoot, stop — in that order, whatever happens in between.
 
@@ -288,7 +291,10 @@ async def render_staged(project_dir: Path, *, viewport: Viewport = DEFAULT_VIEWP
 
     url = payload["url"]
     request = {"url": url, "viewport_width": width, "viewport_height": height,
-               "output_path": str(shot_path), "timeout_ms": timeout_ms, "full_page": full_page}
+               "output_path": str(shot_path), "timeout_ms": timeout_ms, "full_page": full_page,
+               # ISSUE-041 reads `[data-uir-id]` boxes from the same page load; a second boot would
+               # cost another Vite start and could photograph a different render.
+               "collect_boxes": collect_boxes}
     try:
         answer = await shooter(request, (timeout_ms / 1000) * SHOOT_WAIT_FACTOR)
     finally:
@@ -323,6 +329,7 @@ async def render_staged(project_dir: Path, *, viewport: Viewport = DEFAULT_VIEWP
                          # full-page shot is taller than its viewport, and ISSUE-041 needs the
                          # height it actually has.
                          width=got[0], height=got[1], viewport=(width, height),
+                         boxes=dict(answer.get("boxes") or {}),
                          elapsed_ms=elapsed(),
                          # The boot's own numbers (port, modules, boot_ms) belong to the outcome
                          # too: "it booted in 4s and compiled 3 modules" is what says the page was
@@ -355,7 +362,8 @@ def render_work_dir() -> Path:
 async def render_page(files: Dict[str, str], *, viewport: Viewport = DEFAULT_VIEWPORT,
                       screenshot_path: Path, project_dir: Optional[Path] = None,
                       archive: Optional[Path] = None, timeout_ms: int = DEFAULT_TIMEOUT_MS,
-                      full_page: bool = False, launcher: Optional[Launcher] = None,
+                      full_page: bool = False, collect_boxes: bool = False,
+                      launcher: Optional[Launcher] = None,
                       shooter: Optional[Shooter] = None) -> RenderOutcome:
     """Stage one iteration's files, then render them. `files` is `codegen_files` as it stands."""
     started = time.monotonic()
@@ -371,6 +379,7 @@ async def render_page(files: Dict[str, str], *, viewport: Viewport = DEFAULT_VIE
                              elapsed_ms=int((time.monotonic() - started) * 1000))
     return await render_staged(project.root, viewport=viewport, screenshot_path=screenshot_path,
                                timeout_ms=timeout_ms, full_page=full_page,
+                               collect_boxes=collect_boxes,
                                launcher=launcher, shooter=shooter)
 
 

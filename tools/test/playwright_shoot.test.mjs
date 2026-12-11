@@ -194,3 +194,60 @@ test("a rendered page reports that it rendered", async () => {
   assert.equal(payload.mounted, true);
   assert.ok(payload.renders >= 1);
 });
+
+// --- ISSUE-041: the boxes the comparison stage reads --------------------------
+
+const TAGGED_PAGE = `<!doctype html>
+<html><head><style>
+  html,body{margin:0;background:#fff}
+  header{display:block;height:64px;background:#eee}
+  .card{margin-top:40px;height:120px;background:#ddd}
+  .ghost{display:none}
+</style></head>
+<body>
+  <header data-uir-id="header">top</header>
+  <div class="card" data-uir-id="card">card</div>
+  <div class="ghost" data-uir-id="hidden">never rendered</div>
+  <div data-uir-id="card">a second element claiming the same id</div>
+  <div>untagged</div>
+</body></html>`;
+
+test("collect_boxes reports one box per tagged element, in document coordinates", async () => {
+  const tagged = createServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html" });
+    res.end(TAGGED_PAGE);
+  });
+  await new Promise((resolve) => tagged.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${tagged.address().port}`;
+  try {
+    const { code, payload } = await run({
+      url,
+      viewport_width: 800,
+      viewport_height: 600,
+      output_path: join(workdir, "boxes.png"),
+      collect_boxes: true,
+    });
+    assert.equal(code, 0, JSON.stringify(payload));
+    assert.equal(payload.box_count, 3, "three distinct ids are rendered");
+    assert.deepEqual(payload.boxes.header, { x: 0, y: 0, w: 800, h: 64 });
+    assert.equal(payload.boxes.card.y, 104, "64px header + 40px margin");
+    assert.equal(payload.boxes.card.h, 120);
+    assert.deepEqual(payload.boxes.hidden, { x: 0, y: 0, w: 0, h: 0 },
+      "a display:none node is reported as a zero box, not omitted");
+    assert.deepEqual(payload.duplicate_ids, ["card"],
+      "the first element wins; the second one is reported instead of silently merging");
+  } finally {
+    tagged.close();
+  }
+});
+
+test("boxes are not collected unless they are asked for", async () => {
+  const { code, payload } = await run({
+    url: origin,
+    viewport_width: 320,
+    viewport_height: 240,
+    output_path: join(workdir, "no-boxes.png"),
+  });
+  assert.equal(code, 0, JSON.stringify(payload));
+  assert.equal(payload.boxes, undefined, "a plain screenshot request stays a plain screenshot");
+});
