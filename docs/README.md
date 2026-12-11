@@ -9,6 +9,7 @@ This directory contains the unified specification, architectural diagram, and co
 - `serving_profiles.md`: Runtime profiles, per-agent model routing, server commands and troubleshooting (ref: `ISSUE-032`).
 - `codegen_fanout.md`: Top-down fan-out/fan-in code generation, assembly rules and concurrency caps (ref: `ISSUE-034`).
 - `codegen_syntax_gate.md`: Babel gate, error classification, auto-fixes and the LLM repair loop (ref: `ISSUE-035`/`ISSUE-036`).
+- `codegen_render.md`: booting Vite for a generated project, and why a boot that succeeds is not a project that compiles (ref: `ISSUE-038`).
 - **Shared Code Contract & Defaults** (ref: `ISSUE-003`):
   - `../src/common/types.py` (re-exported by `../src/types.py`): Shared dataclasses (`UIElement`, `TextRegion`, `EnrichedUIElement`, `RepeatedPattern`, `UIRNode`) aligned with `ui_tree.schema.json`.
   - `../configs/config.py`: Central configuration constants (model IDs, resolution caps, OCR/IoU/containment/gap thresholds, and schema-synced label vocabularies).

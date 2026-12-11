@@ -1,0 +1,8 @@
+@import "tailwindcss";
+
+/* The render root is deliberately gitignored (tools/.render/), and Tailwind's source detection
+   skips ignored paths. Measured: classes in generated components *are* picked up today, but that
+   is one plugin-version away from a silent failure — generated components would render unstyled,
+   which is exactly the failure this template exists to prevent. Scanning this directory
+   explicitly makes it independent of .gitignore. */
+@source ".";

@@ -1,0 +1,15 @@
+{
+  "name": "mirror-ui-react-template",
+  "private": true,
+  "version": "0.0.0",
+  "description": "The project generated code is rendered inside. Imported by tools/vite_render.mjs, never published.",
+  "type": "module",
+  "dependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/plugin-react": "^4.7.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tailwindcss": "^4.3.5",
+    "vite": "^5.4.21"
+  }
+}

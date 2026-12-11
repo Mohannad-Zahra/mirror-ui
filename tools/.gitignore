@@ -1,1 +1,9 @@
 node_modules/
+
+# Scratch render roots. `src/codegen/render_project.py` rebuilds tools/.render from
+# tools/react_template on every stage; the rest are per-suite sandboxes.
+.render/
+.pytest-render/
+.pytest-shoot/
+.pytest-vite-render/
+.test-tmp/
