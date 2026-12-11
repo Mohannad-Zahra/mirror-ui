@@ -194,3 +194,15 @@ deleted *before* the run, so a previous attempt can never be mistaken for this o
 **Tests** — `tools/test/playwright_shoot.test.mjs` (`npm test`, needs
 `npx playwright install chromium`) and `tests/test_playwright_shoot.py`, which runs the two tools
 together on a real project and asserts the files are byte-identical across runs.
+
+### `collect_boxes` (ISSUE-041)
+
+`playwright_shoot.mjs` accepts `"collect_boxes": true` and then returns, next to the usual fields:
+
+```json
+{"boxes": {"header": {"x": 0, "y": 0, "w": 1280, "h": 64}}, "box_count": 1, "duplicate_ids": []}
+```
+
+One box per `[data-uir-id]`, in document coordinates, read from the same page load as the screenshot.
+A `display:none` node is a zero box (it is still a node); an id used twice keeps the first element and
+is listed in `duplicate_ids`. A request without the flag returns exactly what it returned before.

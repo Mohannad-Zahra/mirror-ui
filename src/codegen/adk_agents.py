@@ -10,6 +10,8 @@ JSXValidatorAgent    ISSUE-035: syntax gate + auto-fix; escalates when the loop 
 RepairAgent          ISSUE-036: asks the model to fix the listed errors only.
 BrowserRenderAgent   ISSUE-040: stages the files, boots Vite, shoots the page, stops Vite, and
                      stores the PNG as an ADK Artifact.
+VisualComparisonAgent ISSUE-041: scores the screenshot against the profile and maps the loudest
+                     differences to UIR node ids.
 
 The fan-out scheduling, assembly and state bookkeeping live in `src.codegen.fanout` as plain,
 tested Python; the class below is only the ADK shell around it. That split matters here: ADK's
@@ -28,6 +30,9 @@ from google.adk.tools import FunctionTool
 from src.codegen.browser_render import (DEFAULT_TIMEOUT_MS, DEFAULT_VIEWPORT, RenderError,
                                        checked_viewport, may_render, render_page,
                                        render_work_dir, viewport_from_image)
+from src.codegen.visual_comparison import (STATE_VISUAL_ACCEPT, STATE_VISUAL_BRIEF,
+                                           compare_render)
+from src.codegen.visual_metrics import VisualComparator
 from src.codegen.componentization import verify_repeated_patterns
 from src.codegen.fanout import FileAssemblyTool, generate_tree
 from src.codegen.ingestion import UIRValidationError, ingest_ui_tree
@@ -293,6 +298,55 @@ class BrowserRenderAgent(BaseAgent):
         if image:
             return checked_viewport(viewport_from_image(Path(image))), "image"
         return checked_viewport(DEFAULT_VIEWPORT), "default"
+
+
+class VisualComparisonAgent(BaseAgent):
+    """Scores the render against the profile and says which nodes are responsible (ISSUE-041).
+
+    Reads `ui_tree`, `render_screenshot`, `render_boxes` and (when there is one) `input_image_path`;
+    writes `visual_composite`, `visual_metrics`, `visual_discrepancies`, `visual_missing_nodes`,
+    `visual_accept` and a `visual_brief` that names nodes instead of adjectives.
+
+    It is the *decision* call, so DreamSim runs here and nowhere else — once per iteration, which is
+    what keeps three transformer backbones out of the inner loop.
+
+    A missing screenshot is a hard stop (escalate): there is nothing to compare, and scoring an
+    absent render as "0% similar" would send a correction after a page that was never produced.
+    A missing profile image is not: the geometry half still works, and the pixel half is recorded as
+    unavailable rather than as a perfect score.
+    """
+
+    name: str = "VisualComparisonAgent"
+    description: str = "Scores the rendered page against the profile and names the nodes that differ."
+    threshold: float = 0.85
+
+    async def _run_async_impl(self, ctx) -> AsyncGenerator[Event, None]:
+        state = ctx.session.state
+        shot = state.get("render_screenshot")
+        if not shot or not Path(shot).is_file():
+            yield Event(author=self.name, error_code="NO_RENDER",
+                        error_message=f"render_screenshot is {shot!r}; run BrowserRenderAgent first",
+                        actions=EventActions(escalate=True))
+            return
+        ui_tree = state.get(STATE_UI_TREE) or {}
+        profile = state.get(STATE_INPUT_IMAGE) or state.get("render_profile_path")
+        # Only a complete pair is a size: `(None, None)` from a run that predates the render agent
+        # must fall back to the screenshot's own dimensions, not divide by None.
+        width, height = state.get("render_viewport_width"), state.get("render_viewport_height")
+        render_size = (width, height) if width and height else None
+        try:
+            result = compare_render(ui_tree, shot, state.get("render_boxes") or {},
+                                    input_image=profile, render_size=render_size,
+                                    comparator=VisualComparator(threshold=self.threshold))
+        except Exception as e:
+            yield Event(author=self.name, error_code="COMPARISON_FAILED", error_message=str(e),
+                        actions=EventActions(escalate=True))
+            return
+
+        delta = result.to_state()
+        delta[STATE_VISUAL_ACCEPT] = result.accepted
+        delta[STATE_VISUAL_BRIEF] = result.brief()
+        yield Event(author=self.name, actions=EventActions(state_delta=delta))
 
 
 async def save_render_artifact(ctx, path: Path, filename: str = "render.png") -> Optional[int]:

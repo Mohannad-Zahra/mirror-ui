@@ -1,4 +1,4 @@
-# Render (ISSUE-038 / GitHub #39, ISSUE-053, ISSUE-040 / GitHub #41)
+# Render (ISSUE-038 / GitHub #39, ISSUE-053, ISSUE-040 / GitHub #41, ISSUE-041 / GitHub #42)
 
 ## The project the generated files live in (ISSUE-053)
 
@@ -251,3 +251,46 @@ shell (skipped without `google-adk`).
 `RenderOutcome.width`/`height` are the **PNG's** dimensions, and `viewport` is what was asked for —
 with `full_page` the two differ, and ISSUE-041 needs the height the page actually has. Both land in
 session state (`render_width`/`render_height` and `render_viewport_width`/`render_viewport_height`).
+
+## Comparing the render with the profile (ISSUE-041 / GitHub #42)
+
+The renderer produces a PNG; the comparison stage has to turn it into something a correction can act
+on. Two questions, deliberately separated:
+
+| question | answer | what it is for |
+| --- | --- | --- |
+| how different do the two pictures look? | SSIM over luminance (+ LPIPS/CLIP when a `DeepMetrics` engine is installed) | "is this candidate better than the last one" |
+| what is different, and where? | one diff per UIR node, from `[data-uir-id]` boxes | aiming a correction at one component |
+
+"42% similar" does not tell a model what to change; a loop fed only a scalar rewrites everything and
+regresses what was already right.
+
+**The boxes come from the same page load.** `playwright_shoot.mjs` gained an opt-in `collect_boxes`:
+it reads `getBoundingClientRect()` for every `[data-uir-id]` while the page is still open and returns
+`{id: {x, y, w, h}}` in document coordinates. A second boot would cost another Vite start and could
+photograph a different render. A `display:none` node is reported as a zero box rather than dropped —
+"the node exists but takes no space" is a real finding; an id used twice keeps the first element and
+reports the duplicate.
+
+**The scale is the whole trick.** UIR bounds are in profile pixels (1170×2532); the render is
+1280×800. `scale_boxes` scales the two axes independently — scaling both by the width pushes every
+lower box off the page and blames the components for it. Only the reference is scaled: the render's
+boxes are what the browser actually did.
+
+**Pairing is by geometry, not by order.** `scipy.optimize.linear_sum_assignment` (a
+Jonker-Volgenant implementation) on `1 - IoU`: an element inserted in the middle of a page shifts
+every index after it, so index pairing reports ten wrong diffs and hides the one real problem. A node
+the render never produced is `missing`; an element with no UIR node is `extra` (a wrapper the model
+invented).
+
+**Equal weights, and only over the metrics that answered.** The issue starts equal and UQ-05
+calibrates against 20–30 hand-labelled pairs. A metric that is not installed is recorded as
+`unavailable` — it is left out of both the numerator and the denominator, never counted as zero.
+
+**DreamSim once per iteration.** `VisualComparator.compare()` runs every iteration and never touches
+it; `decide()` is the accept/reject check and is its only caller. A test asserts the call count, so
+"DreamSim only at the decision" is a fact rather than a code-reading.
+
+**No profile image is not a perfect score.** Without the input image the pixel half is unavailable
+and the geometry half still runs; the composite is renormalised over what exists. Recording a 1.0
+SSIM against nothing would be a lie with a number attached.

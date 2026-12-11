@@ -1218,11 +1218,22 @@ content's).
 - Initial equal weights; to be calibrated against 20–30 hand-labeled examples per UQ-05.
 
 **Acceptance Criteria:**
-- [ ] Given two identical images: composite score is at maximum value.
-- [ ] Given two completely different images: composite score is significantly below threshold.
-- [ ] Spatial diff output correctly maps high-discrepancy regions to UIR node IDs.
-- [ ] DreamSim is called only once per loop iteration (at accept/reject check), not for every intermediate comparison.
-- [ ] Raw per-metric scores are stored separately from the composite score.
+- [x] Given two identical images: composite score is at maximum value.
+- [x] Given two completely different images: composite score is significantly below threshold.
+- [x] Spatial diff output correctly maps high-discrepancy regions to UIR node IDs.
+- [x] DreamSim is called only once per loop iteration (at accept/reject check), not for every intermediate comparison.
+- [x] Raw per-metric scores are stored separately from the composite score.
+
+**Where it lives:** `src/codegen/visual_metrics.py` (boxes, matching, SSIM, the composite) +
+`src/codegen/visual_comparison.py` (UIR bounds → scaled reference boxes, images, the call) +
+`VisualComparisonAgent` in `src/codegen/adk_agents.py`. Boxes arrive from `playwright_shoot.mjs`
+(`collect_boxes`), read from the same page load as the screenshot.
+
+**What is real here and what is a seam.** SSIM, the box matching, the per-node diffs and the
+composite are implemented and tested without torch. LPIPS, CLIP and DreamSim sit behind
+`DeepMetrics`: an engine that is not installed is recorded as `unavailable`, and the composite is
+renormalised over the metrics that answered — never counted as a zero, never faked. Weights start
+equal, as this issue says; UQ-05 calibrates them.
 
 ---
 
