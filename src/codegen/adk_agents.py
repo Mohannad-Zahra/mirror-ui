@@ -29,6 +29,8 @@ from google.adk.agents import BaseAgent
 from google.adk.events import Event, EventActions
 from google.adk.tools import FunctionTool
 
+from src.codegen.assembly import DEFAULT_OUTPUT_DIR, assemble
+
 from src.codegen.browser_render import (DEFAULT_TIMEOUT_MS, DEFAULT_VIEWPORT, RenderError,
                                        checked_viewport, may_render, render_page,
                                        render_work_dir, viewport_from_image)
@@ -530,3 +532,32 @@ def build_targeted_correction(chat_for_role, *, name: str = "TargetedCorrectionA
 file_assembly_tool = FunctionTool(func=FileAssemblyTool().run)
 subtree_hash_tool = FunctionTool(func=verify_repeated_patterns)
 rag_retrieval_function_tool = FunctionTool(func=_rag_retrieval_function)
+
+
+class OutputAssemblyAgent(BaseAgent):
+    """Writes the best candidate and its report, and turns the result into an exit code (ISSUE-043).
+
+    Terminal by design: both outcomes escalate, because the loop is over either way and ADK has no
+    "the run ended but keep going" state. `exit_code` is about the pipeline — a run that never
+    compiled writes what it has and exits 1, which is more useful to the caller than an empty
+    directory.
+    """
+
+    name: str = "OutputAssemblyAgent"
+    description: str = "Writes the best-scoring candidate and codegen_report.json to the output dir."
+    output_dir: str = DEFAULT_OUTPUT_DIR
+
+    async def _run_async_impl(self, ctx) -> AsyncGenerator[Event, None]:
+        try:
+            result = assemble(ctx.session.state, self.output_dir)
+        except OSError as e:  # an unwritable output directory is a pipeline failure, not a crash
+            yield Event(author=self.name, error_code="ASSEMBLY_FAILED", error_message=str(e),
+                        actions=EventActions(escalate=True))
+            return
+        delta = result.to_state()
+        if result.exit_code != 0:
+            message = "; ".join(result.errors) or "the page never compiled"
+            yield Event(author=self.name, error_code="ASSEMBLY_FAILED", error_message=message,
+                        actions=EventActions(state_delta=delta, escalate=True))
+            return
+        yield Event(author=self.name, actions=EventActions(state_delta=delta, escalate=True))

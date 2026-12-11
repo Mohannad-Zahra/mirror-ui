@@ -1279,10 +1279,10 @@ equal, as this issue says; UQ-05 calibrates them.
 - Writes `codegen_report.json` with: `best_score`, `total_iterations`, `components_generated`, `exit_code`.
 
 **Acceptance Criteria:**
-- [ ] After 3 iterations where iteration 2 had the best score: output files correspond to iteration 2's code (not iteration 3's).
-- [ ] `codegen_report.json` exists and contains `best_score`, `total_iterations`, `exit_code`.
-- [ ] Exit code 0 when at least one valid JSX was produced; exit code 1 otherwise.
-- [ ] All component files referenced by `App.jsx` are written to the output directory.
+- [x] After 3 iterations where iteration 2 had the best score: output files correspond to iteration 2's code (not iteration 3's).
+- [x] `codegen_report.json` exists and contains `best_score`, `total_iterations`, `exit_code`.
+- [x] Exit code 0 when at least one valid JSX was produced; exit code 1 otherwise.
+- [x] All component files referenced by `App.jsx` are written to the output directory.
 
 ---
 
