@@ -48,6 +48,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from src.codegen.codegen_agent import generate_jsx_async, role_for
+from src.codegen.uir_tagging import log_missing_ids, tag_coverage, tag_root_elements
 
 log = logging.getLogger(__name__)
 
@@ -554,11 +555,14 @@ def _collect_files(root: Dict[str, Any], planned: Dict[str, PlannedNode],
                    result: GenerationResult) -> None:
     """Map every generated component to a path, then make sure App.jsx reaches all of them."""
     root_uid = node_id(root)
+    path_to_uid: Dict[str, str] = {}
     for uid, code in result.node_code.items():
         name = result.component_names.get(uid)
         if not name:
             continue
-        result.files[path_for(uid, name, root_uid)] = code
+        path = path_for(uid, name, root_uid)
+        result.files[path] = code
+        path_to_uid[path] = uid
 
     app = result.files.get(APP_FILE)
     if app is None:
@@ -583,6 +587,16 @@ def _collect_files(root: Dict[str, Any], planned: Dict[str, PlannedNode],
             result.warnings.append(f"{path} has no `export default`")
 
     result.files[APP_FILE] = app
+
+    # The correction loop can only point at a node it can find in the DOM, and the model does not
+    # tag reliably. The fan-out knows which UIR node produced each file, so the root element is
+    # tagged here; deeper elements stay the model's job, and the coverage number says how well it
+    # did. Without this the comparison stage (ISSUE-041) can only say "the page looks different".
+    tagged, report = tag_root_elements(result.files, path_to_uid)
+    result.files = tagged
+    report.coverage = tag_coverage(root, result.files)
+    log_missing_ids(report.coverage)
+    result.warnings.append(f"data-uir-id: {report.summary()}")
 
 
 # --- reachability -------------------------------------------------------------
