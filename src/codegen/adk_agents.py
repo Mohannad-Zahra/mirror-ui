@@ -8,6 +8,8 @@ CodeGenFanOutAgent   ISSUE-034: fans the UIR tree out to CodeGenAgent calls, wav
 file_assembly_tool   ISSUE-034: FunctionTool around FileAssemblyTool.run (fan-in).
 JSXValidatorAgent    ISSUE-035: syntax gate + auto-fix; escalates when the loop can stop.
 RepairAgent          ISSUE-036: asks the model to fix the listed errors only.
+BrowserRenderAgent   ISSUE-040: stages the files, boots Vite, shoots the page, stops Vite, and
+                     stores the PNG as an ADK Artifact.
 
 The fan-out scheduling, assembly and state bookkeeping live in `src.codegen.fanout` as plain,
 tested Python; the class below is only the ADK shell around it. That split matters here: ADK's
@@ -16,12 +18,16 @@ on it. `requirements-codegen.txt` pins `google-adk<2` for the same reason.
 """
 
 import json
+from pathlib import Path
 from typing import Any, AsyncGenerator, Dict, Optional
 
 from google.adk.agents import BaseAgent
 from google.adk.events import Event, EventActions
 from google.adk.tools import FunctionTool
 
+from src.codegen.browser_render import (DEFAULT_TIMEOUT_MS, DEFAULT_VIEWPORT, RenderError,
+                                       checked_viewport, may_render, render_page,
+                                       render_work_dir, viewport_from_image)
 from src.codegen.componentization import verify_repeated_patterns
 from src.codegen.fanout import FileAssemblyTool, generate_tree
 from src.codegen.ingestion import UIRValidationError, ingest_ui_tree
@@ -36,6 +42,11 @@ STATE_CODEGEN_FILES = "codegen_files"
 STATE_VALIDATION_STATUS = "validation_status"
 STATE_VALIDATION_ERRORS = "validation_errors"
 STATE_REPAIR_ATTEMPTS = "repair_attempts"
+STATE_RENDER_STATUS = "render_status"
+STATE_RENDER_VIEWPORT = "render_viewport"      # (width, height) of the profile being imitated
+STATE_RENDER_ARTIFACT = "render_artifact"      # "render.png@<version>", None when not stored
+STATE_RENDER_VIEWPORT_SOURCE = "render_viewport_source"   # "state" | "image" | "default"
+STATE_INPUT_IMAGE = "input_image_path"
 
 
 class IngestionAgent(BaseAgent):
@@ -202,6 +213,102 @@ class RepairAgent(BaseAgent):
             return
         delta: Dict[str, Any] = {"codegen_files": dict(files, **fixed)} if fixed else {}
         yield Event(author=self.name, actions=EventActions(state_delta=delta))
+
+
+class BrowserRenderAgent(BaseAgent):
+    """Serves the validated page and photographs it (ISSUE-040).
+
+    Reads `codegen_files` and `validation_status` from session state, writes `render_status`
+    (`rendered` / `render_failed`), `render_screenshot`, `render_url`, `render_stderr` and
+    `render_artifact`.
+
+    It refuses to render anything the syntax gate has not cleared. Vite answers 200 for a page it
+    cannot transform, so rendering a page with a broken import produces a blank screenshot and the
+    correction loop then blames a component for a syntax error — ISSUE-035 exists to prevent
+    exactly that.
+
+    Why it does *not* escalate on `render_failed`: a failed iteration still belongs to the loop.
+    The loop's own threshold/`max_iterations` decides whether to continue (ISSUE-042), and the
+    screenshot of the previous candidate is still what the comparison stage should look at.
+    """
+
+    name: str = "BrowserRenderAgent"
+    description: str = "Boots Vite for the generated page and photographs it at the profile's size."
+    timeout_ms: int = DEFAULT_TIMEOUT_MS
+    full_page: bool = False
+    screenshot_dir: Optional[str] = None   # defaults to the process's single render directory
+    input_image: Optional[str] = None      # the profile: its size *is* the render size
+
+    async def _run_async_impl(self, ctx) -> AsyncGenerator[Event, None]:
+        state = ctx.session.state
+        validation = state.get(STATE_VALIDATION_STATUS)
+        if not may_render(validation):
+            yield Event(author=self.name, error_code="RENDER_SKIPPED",
+                        error_message=f"validation_status is {validation!r}; only a page that "
+                                      f"passed its syntax gate is rendered",
+                        actions=EventActions(escalate=True))
+            return
+
+        files = state.get(STATE_CODEGEN_FILES) or {}
+        try:
+            viewport, source = self._viewport(state)
+        except RenderError as e:
+            yield Event(author=self.name, error_code="RENDER_VIEWPORT_FAILED", error_message=str(e),
+                        actions=EventActions(escalate=True))
+            return
+        target = Path(self.screenshot_dir or render_work_dir()) / "render.png"
+
+        outcome = await render_page(files, viewport=viewport, screenshot_path=target,
+                                    timeout_ms=self.timeout_ms, full_page=self.full_page)
+
+        delta: Dict[str, Any] = outcome.to_state()
+        delta[STATE_RENDER_VIEWPORT] = list(viewport)
+        delta[STATE_RENDER_VIEWPORT_SOURCE] = source
+        if not outcome.ok:
+            delta[STATE_RENDER_ARTIFACT] = None
+            yield Event(author=self.name, error_code="RENDER_FAILED", error_message=outcome.message(),
+                        actions=EventActions(state_delta=delta))
+            return
+
+        version = await save_render_artifact(ctx, Path(outcome.screenshot or target))
+        delta[STATE_RENDER_ARTIFACT] = f"render.png@{version}" if version is not None else None
+        yield Event(author=self.name, actions=EventActions(state_delta=delta))
+
+
+    def _viewport(self, state) -> tuple:
+        """The size to render at, and where it came from.
+
+        Order: what the caller put in session state (`render_viewport`), then the profile image
+        itself, then 1280x800. The source goes into session state too, because "same resolution as
+        the input image" is only true when the source is `state` or `image` — a report that cannot
+        tell those apart is exactly how a default becomes a claim.
+        """
+        # Every branch is checked here, before anything is staged or booted: a `render_viewport` of
+        # [0, 0] in session state used to reach `render_page` and raise from inside it, which turned
+        # a bad value into a crash instead of a `RENDER_VIEWPORT_FAILED` event.
+        explicit = state.get(STATE_RENDER_VIEWPORT)
+        if explicit:
+            return checked_viewport(tuple(explicit)), "state"
+        image = self.input_image or state.get(STATE_INPUT_IMAGE)
+        if image:
+            return checked_viewport(viewport_from_image(Path(image))), "image"
+        return checked_viewport(DEFAULT_VIEWPORT), "default"
+
+
+async def save_render_artifact(ctx, path: Path, filename: str = "render.png") -> Optional[int]:
+    """Store the PNG as an ADK Artifact and return its version, or `None` without a service.
+
+    `None` is not a failure: a `Runner` built without an artifact service has nowhere to put it,
+    and the file's path is in session state either way, so the pipeline keeps working.
+    """
+    service = getattr(ctx, "artifact_service", None)
+    if service is None:
+        return None
+    from google.genai import types as genai_types
+
+    part = genai_types.Part.from_bytes(data=path.read_bytes(), mime_type="image/png")
+    return await service.save_artifact(app_name=ctx.session.app_name, user_id=ctx.session.user_id,
+                                       session_id=ctx.session.id, filename=filename, artifact=part)
 
 
 def build_repair_agent(chat_for_role, *, name: str = "RepairAgent"):
