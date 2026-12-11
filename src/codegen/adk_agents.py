@@ -12,6 +12,8 @@ BrowserRenderAgent   ISSUE-040: stages the files, boots Vite, shoots the page, s
                      stores the PNG as an ADK Artifact.
 VisualComparisonAgent ISSUE-041: scores the screenshot against the profile and maps the loudest
                      differences to UIR node ids.
+CorrectionPlannerAgent ISSUE-042: the accept/revise decision and the targeted brief.
+TargetedCorrectionAgent ISSUE-042: rewrites only the components the brief names.
 
 The fan-out scheduling, assembly and state bookkeeping live in `src.codegen.fanout` as plain,
 tested Python; the class below is only the ADK shell around it. That split matters here: ADK's
@@ -30,6 +32,16 @@ from google.adk.tools import FunctionTool
 from src.codegen.browser_render import (DEFAULT_TIMEOUT_MS, DEFAULT_VIEWPORT, RenderError,
                                        checked_viewport, may_render, render_page,
                                        render_work_dir, viewport_from_image)
+from src.codegen.correction import (DEFAULT_MAX_ITERATIONS, DEFAULT_THRESHOLD,
+                                    STATE_BEST_ACCEPTED, STATE_BEST_FILES, STATE_BEST_ITERATION,
+                                    STATE_BEST_SCORE, STATE_CORRECTION_BRIEF,
+                                    STATE_CORRECTION_CHANGED, STATE_CORRECTION_DECISION,
+                                    STATE_CORRECTION_ITERATIONS, STATE_CORRECTION_REJECTED,
+                                    STATE_CORRECTION_STOP, STATE_CORRECTION_STOP_ACCEPTED,
+                                    STATE_CORRECTION_STOP_FAILED, STATE_CORRECTION_STOP_MAX_ITERATIONS,
+                                    STATE_CORRECTION_STOP_NO_CHANGE, STATE_CORRECTION_TARGETS,
+                                    STATE_CORRECTION_FAILURES, STATE_CORRECTION_WARNINGS, BestCandidate, Target, decide,
+                                    make_correction, plan_correction)
 from src.codegen.visual_comparison import (STATE_VISUAL_ACCEPT, STATE_VISUAL_BRIEF,
                                            compare_render)
 from src.codegen.visual_metrics import VisualComparator
@@ -349,6 +361,140 @@ class VisualComparisonAgent(BaseAgent):
         yield Event(author=self.name, actions=EventActions(state_delta=delta))
 
 
+class CorrectionPlannerAgent(BaseAgent):
+    """Decides `accept` or `revise` and writes the targeted brief (ISSUE-042).
+
+    The decision is `decide()` — a comparison, not a vote. Asking a 7B model whether 0.86 clears
+    0.85 spends a model call to get a worse answer, and makes the loop's exit depend on a sampler.
+
+    Every iteration offers its snapshot to `BestCandidate` before anything else happens, because
+    this is the only place that runs exactly once per iteration: the offer has to be made even on
+    the iteration that is accepted, or the accepted files would never be recorded as the best.
+
+    Reads `visual_composite`, `visual_discrepancies`, `visual_missing_nodes`, `component_names`,
+    `ui_tree`, `codegen_files`; writes `correction_decision`, `correction_targets`,
+    `correction_brief`, `correction_brief_source`, the four `best_*` keys, and — when the loop is
+    over — `correction_stop_reason`. Escalates on an accept and on `max_iterations`, since both mean
+    the loop has nothing left to do.
+    """
+
+    name: str = "CorrectionPlannerAgent"
+    description: str = "Decides whether the render is good enough, and what to fix if it is not."
+    threshold: float = DEFAULT_THRESHOLD
+    max_iterations: int = DEFAULT_MAX_ITERATIONS
+
+    _chat_for_role = None
+
+    async def _run_async_impl(self, ctx) -> AsyncGenerator[Event, None]:
+        state = ctx.session.state
+        score = state.get("visual_composite")
+        iteration = int(state.get(STATE_CORRECTION_ITERATIONS) or 0) + 1
+        decision = decide(score, self.threshold)
+
+        best = best_candidate_from_state(state)
+        best.offer(score, iteration, state.get(STATE_CODEGEN_FILES) or {},
+                   accepted=(decision == "accept"))
+        delta: Dict[str, Any] = {STATE_CORRECTION_ITERATIONS: iteration,
+                                 STATE_CORRECTION_DECISION: decision}
+        delta.update(best.to_state())
+
+        if decision == "accept":
+            delta[STATE_CORRECTION_STOP] = STATE_CORRECTION_STOP_ACCEPTED
+            yield Event(author=self.name, actions=EventActions(state_delta=delta, escalate=True))
+            return
+        if iteration >= self.max_iterations:
+            # No brief: nothing will run it, and a brief in state reads as "a correction is
+            # coming" to whoever looks next.
+            delta[STATE_CORRECTION_STOP] = STATE_CORRECTION_STOP_MAX_ITERATIONS
+            yield Event(author=self.name, actions=EventActions(state_delta=delta, escalate=True))
+            return
+
+        plan = await plan_correction(_chat(type(self)._chat_for_role, state), state,
+                                     threshold=self.threshold)
+        delta.update(plan.to_state())
+        yield Event(author=self.name, actions=EventActions(state_delta=delta))
+
+
+class TargetedCorrectionAgent(BaseAgent):
+    """Rewrites only the components the brief names (ISSUE-042).
+
+    Reads `correction_targets`, `correction_brief` and `codegen_files`; writes the rewritten files
+    back to `codegen_files`. Files outside the target list are never sent to the model, so a
+    component that scored well comes back byte-identical — that is the guarantee, not a hope about
+    the reply.
+
+    A correction that changed nothing ends the loop (`no_change`) rather than rendering the same
+    page again: the next iteration would photograph identical bytes and score identically.
+    """
+
+    name: str = "TargetedCorrectionAgent"
+    description: str = "Rewrites the components named in the correction brief and nothing else."
+
+    _chat_for_role = None
+
+    async def _run_async_impl(self, ctx) -> AsyncGenerator[Event, None]:
+        state = ctx.session.state
+        files = state.get(STATE_CODEGEN_FILES) or {}
+        targets = tuple(Target(**t) for t in (state.get(STATE_CORRECTION_TARGETS) or [])
+                        if isinstance(t, dict) and t.get("node_id") and t.get("path"))
+        if not targets:
+            yield Event(author=self.name, error_code="NO_TARGET",
+                        error_message="correction_targets is empty; there is nothing to rewrite",
+                        actions=EventActions(escalate=True))
+            return
+
+        correct = make_correction(type(self)._chat_for_role)
+        try:
+            result = await correct(files, targets, state.get(STATE_CORRECTION_BRIEF) or "")
+        except Exception as e:
+            # The other agents turn a failure into an event rather than a traceback; a rewrite that
+            # dies mid-flight must not take the whole run with it, because the iteration's files are
+            # still in state and still renderable.
+            yield Event(author=self.name, error_code="CORRECTION_FAILED", error_message=str(e),
+                        actions=EventActions(escalate=True))
+            return
+        delta: Dict[str, Any] = {
+            STATE_CODEGEN_FILES: result.files,
+            STATE_CORRECTION_CHANGED: sorted(result.changed),
+            STATE_CORRECTION_REJECTED: dict(result.rejected),
+        }
+        if result.failed:
+            delta[STATE_CORRECTION_FAILURES] = dict(result.failed)
+        if result.warnings:
+            delta[STATE_CORRECTION_WARNINGS] = list(result.warnings)
+        if result.unchanged and result.all_failed(targets):
+            delta[STATE_CORRECTION_STOP] = STATE_CORRECTION_STOP_FAILED
+            yield Event(author=self.name, error_code="CORRECTION_FAILED",
+                        error_message="; ".join(result.failed.values()),
+                        actions=EventActions(state_delta=delta, escalate=True))
+            return
+        if result.unchanged:
+            delta[STATE_CORRECTION_STOP] = STATE_CORRECTION_STOP_NO_CHANGE
+            yield Event(author=self.name, actions=EventActions(state_delta=delta, escalate=True))
+            return
+        yield Event(author=self.name, actions=EventActions(state_delta=delta))
+
+
+def _chat(chat_for_role, state):
+    """The planner's chat, or one that fails loudly — never a silently empty brief."""
+    if chat_for_role is None:
+        async def unavailable(messages):
+            raise RuntimeError("no chat_for_role was wired; build this agent with its builder")
+        return unavailable
+    return chat_for_role("correction_planner")
+
+
+def best_candidate_from_state(state) -> BestCandidate:
+    """Rebuild the best-so-far from session state, so a re-run does not lose the earlier winner."""
+    best = BestCandidate()
+    score, iteration = state.get(STATE_BEST_SCORE), state.get(STATE_BEST_ITERATION)
+    if score is not None and iteration:
+        best.score, best.iteration = float(score), int(iteration)
+        best.files = dict(state.get(STATE_BEST_FILES) or {})
+        best.accepted = bool(state.get(STATE_BEST_ACCEPTED))
+    return best
+
+
 async def save_render_artifact(ctx, path: Path, filename: str = "render.png") -> Optional[int]:
     """Store the PNG as an ADK Artifact and return its version, or `None` without a service.
 
@@ -368,6 +514,17 @@ async def save_render_artifact(ctx, path: Path, filename: str = "render.png") ->
 def build_repair_agent(chat_for_role, *, name: str = "RepairAgent"):
     """`chat_for_role` is `role -> async (messages) -> str`, e.g. `chat_for(router, role)`."""
     return type(name, (RepairAgent,), {"_chat_for_role": staticmethod(chat_for_role)})
+
+
+def build_correction_planner(chat_for_role, *, name: str = "CorrectionPlannerAgent", **kwargs):
+    """`chat_for_role` is `role -> async (messages) -> str`, e.g. `chat_for(router, role)`."""
+    return type(name, (CorrectionPlannerAgent,),
+                {"_chat_for_role": staticmethod(chat_for_role)})(**kwargs)
+
+
+def build_targeted_correction(chat_for_role, *, name: str = "TargetedCorrectionAgent"):
+    return type(name, (TargetedCorrectionAgent,),
+                {"_chat_for_role": staticmethod(chat_for_role)})()
 
 
 file_assembly_tool = FunctionTool(func=FileAssemblyTool().run)

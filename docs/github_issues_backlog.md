@@ -1252,11 +1252,11 @@ equal, as this issue says; UQ-05 calibrates them.
 - Loop exits on: score ≥ threshold (Python `exit_condition`) OR `max_iterations` reached.
 
 **Acceptance Criteria:**
-- [ ] `accept` decision when composite score ≥ threshold: loop exits, `best_candidate` in session state is the accepted version.
-- [ ] `revise` decision: correction brief names specific UIR node IDs, not generic instructions.
-- [ ] `TargetedCorrectionAgent` rewrites a named component file only; a passing component file is unchanged.
-- [ ] Loop terminates even if `CorrectionPlannerAgent` never issues `accept` (max_iterations guard).
-- [ ] The best-ever scoring candidate is preserved even if a later iteration regresses.
+- [x] `accept` decision when composite score ≥ threshold: loop exits, `best_candidate` in session state is the accepted version.
+- [x] `revise` decision: correction brief names specific UIR node IDs, not generic instructions.
+- [x] `TargetedCorrectionAgent` rewrites a named component file only; a passing component file is unchanged.
+- [x] Loop terminates even if `CorrectionPlannerAgent` never issues `accept` (max_iterations guard).
+- [x] The best-ever scoring candidate is preserved even if a later iteration regresses.
 
 ---
 

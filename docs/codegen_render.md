@@ -294,3 +294,60 @@ it; `decide()` is the accept/reject check and is its only caller. A test asserts
 **No profile image is not a perfect score.** Without the input image the pixel half is unavailable
 and the geometry half still runs; the composite is renormalised over what exists. Recording a 1.0
 SSIM against nothing would be a lie with a number attached.
+
+## ISSUE-042 — the correction loop
+
+ISSUE-041 answers *how different, and where*; ISSUE-042 answers *what to do about it*, once per
+iteration, and stops.
+
+```
+visual_composite ─▶ decide(score, threshold) ── accept ─▶ done (best_candidate = this snapshot)
+                          │ revise
+                          ▼
+          targets_from_state ─▶ brief ─▶ rewrite_targets ─▶ codegen_files ─▶ render again
+```
+
+**The accept is Python's, not the model's.** `decide()` is the `exit_condition`: 0.86 against 0.85
+does not need a sampler's opinion, and a loop whose exit depends on one sometimes does not exit.
+A `None` score — an iteration whose render produced nothing comparable — is a `revise`, never an
+accept: a missing measurement is not a pass.
+
+**The brief must name a node, and the prose cannot aim anything.** The planner is asked to name ids
+from the diff it was just given; a reply that names none ("the page looks different, please improve
+it") is replaced by the computed brief, which is built from the measured numbers. Even when the
+model's prose is kept, aiming is done by the `Target`s, not by parsing the reply: `rewrite_targets`
+iterates over that tuple, so a file the diff did not name is never sent to the model and comes back
+byte-identical. That is what "a passing component file is unchanged" means here.
+
+**Only nodes the UIR knows can be corrected.** An `extra` element has no UIR node id, so there is no
+file to rewrite; it is shown to the planner (it is real) but it is never a target. A missing node is
+ranked above a moved one — a component that is not on the page is not a placement problem.
+
+**A rewrite may not delete an import.** The quiet version of "a passing component changed": the page
+still compiles, the component is simply not on it any more, and the next iteration reports that node
+`missing` and aims a correction at a component that was never wrong. A reply that drops a specifier
+the file had is rejected, alongside the empty, unchanged and export-less replies.
+
+**Two independent stops.** `max_iterations` (default 3, because every iteration costs a Vite boot, a
+Chromium launch and a PNG) and `no_change`: a correction that returned every file unchanged would
+have the next iteration photograph the same bytes and score identically, so the loop stops and says
+so instead of spending the boot. `nothing_to_fix` is the third: no node maps to a component file, and
+a generic "make it better" is exactly how a loop regresses a page it had already got right.
+`correction_failed` is the fourth and is not a stop at all: when every model call raised, nothing
+changed *because nothing was asked successfully*, and calling that `no_change` would claim a
+convergence that did not happen.
+
+**The best candidate is kept, not the last one.** `BestCandidate` only replaces the winner on a
+strictly higher score, and ties keep the earlier iteration — same score in fewer renders is the
+better answer and the one a human already saw. Regression is the normal case here: a correction aimed
+at one node moves the page and the next score is often worse, so writing "whatever ran last" to disk
+would ship the worst page of the run.
+
+The loop is plain Python (`run_correction_loop`) with `evaluate` and `correct` injected, so all four
+guarantees are tested without a browser or a model; `CorrectionPlannerAgent` and
+`TargetedCorrectionAgent` are the ADK shells that supply them.
+
+State written by the pair: `correction_decision`, `correction_targets`, `correction_brief`,
+`correction_brief_source` (`model` | `template`), `correction_iterations`, `correction_stop_reason`,
+`correction_changed`, `correction_rejected`, `correction_warnings`, and `best_score` / `best_files` /
+`best_iteration` / `best_accepted` for ISSUE-043.
