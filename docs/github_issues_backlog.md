@@ -1135,6 +1135,32 @@ This project builds an end-to-end system that takes a raw UI image (screenshot, 
 - [ ] `networkidle` wait ensures React hydration is complete before screenshot.
 - [ ] A URL that never loads → timeout error in JSON, no PNG written, exit code 1.
 
+#### ISSUE-053 — Render template: the project the generated files are rendered in
+
+- **Epic:** EPIC-16
+- **Priority:** P1
+- **Assignee:** Member 4
+- **Dependencies:** ISSUE-038
+- **Labels:** `toolchain`, `render`, `tailwind`
+
+**Scope:**
+- The fan-out (ISSUE-034) produces `src/App.jsx` + `src/components/*.jsx` — code, not a project.
+  Vite needs a shell around it (`index.html`, an entry module, a Tailwind stylesheet), and no
+  render issue owned it. Without the shell every screenshot is blank or unstyled.
+- `tools/react_template/`: `index.html`, `package.json`, `vite.config.js`,
+  `src/{main.jsx,index.css,App.jsx}` with Tailwind v4 through `@tailwindcss/vite`.
+- `src/codegen/render_project.py::stage_project()` stages one iteration into the render root
+  (`tools/.render`, gitignored) and clears the previous iteration first.
+- No `npm install` per render: the template is a workspace member of `tools/package.json`.
+
+**Acceptance Criteria:**
+- [ ] `stage_project()` turns `codegen_files` into a project Vite boots without errors.
+- [ ] A missing `src/App.jsx`, an empty file, a path outside `src/`, or a file that would
+      overwrite the shell is refused.
+- [ ] Tailwind classes in generated code reach the browser as real computed styles
+      (`p-4` → 16px padding, read back from Chromium).
+- [ ] Rendering twice into the same root leaves no file from the earlier iteration.
+
 ---
 
 ### EPIC-17 — Person 2: Visual Comparison & Correction Loop
