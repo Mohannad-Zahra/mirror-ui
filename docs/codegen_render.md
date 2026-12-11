@@ -1,4 +1,4 @@
-# Render (ISSUE-038 / GitHub #39, ISSUE-053)
+# Render (ISSUE-038 / GitHub #39, ISSUE-053, ISSUE-040 / GitHub #41)
 
 ## The project the generated files live in (ISSUE-053)
 
@@ -205,3 +205,49 @@ vite_render.mjs ──{"url"}──▶ playwright_shoot.mjs ──{"screenshot_p
 `tests/test_playwright_shoot.py` covers exactly this seam: a real Vite project, a real Chromium, a
 900×600 PNG, byte-identical repeats, and a broken project that never reaches the shooter because
 ISSUE-038 refused to hand out a URL.
+
+## The agent that owns the order (ISSUE-040 / GitHub #41)
+
+The two tools each answer one question and neither knows the sequence. `BrowserRenderAgent` is the
+only place that does, and the sequence is the whole issue:
+
+```
+validation_status ─▶ must be passed/auto_fixed, or nothing is rendered
+        │
+        ▼
+stage_project(codegen_files) ─▶ vite_render.mjs ─▶ playwright_shoot.mjs ─▶ Artifact + state
+        │                            │                      │
+    layout refused              compile refused        render refused
+        └────────────────────────┴──────────────────────┴──▶ status="render_failed"
+                                                              + stage + stderr
+```
+
+Three properties are deliberate:
+
+| property | why |
+| --- | --- |
+| one `render_failed` status, with `stage` and `stderr` beside it | the caller's next move is the same whether the layout, the compiler or the browser refused; a status per failure mode only invites a chain of `if`s |
+| the Vite process is stopped in a `finally` | it stays alive until its stdin closes, so a screenshot that throws would leave a dev server holding the port and the *next* iteration would fail with `EADDRINUSE` for a reason nobody would trace back here |
+| a PNG that is not the requested size is a failure | the profile sets the render size, and ISSUE-041 compares against the input image; a quietly scaled screenshot would corrupt every score without ever erroring. With `full_page=True` only the **width** is compared — a full-page shot is as tall as the content, and comparing the height there would fail every full-page render |
+| the viewport's *source* is recorded | `render_viewport_source` is `state`, `image` or `default`. "Same resolution as the input image" is only true for the first two, and a report that cannot tell them apart is how a default becomes a claim |
+| one render directory per process | a `mkdtemp()` per invocation left a directory of PNGs behind for every iteration; one render at a time is already an invariant here, and an earlier iteration's PNG survives as an Artifact version |
+
+The agent refuses to render a page the syntax gate has not cleared, and it does **not** escalate on
+`render_failed`: a failed iteration still belongs to the loop, and the previous candidate's
+screenshot is still what the comparison stage should look at.
+
+Where the size comes from, in order: `render_viewport` in session state → the profile image
+(`input_image` on the agent, or `input_image_path` in state, read with `viewport_from_image()` →
+1280x800. A profile that cannot be read is an error, never a silent fall back: the agent would
+otherwise render at a size the report claims came from the image.
+
+`src/codegen/browser_render.py` holds all of the above as plain Python — `render_staged()` takes its
+launcher and shooter as arguments, so "the server is stopped even when the shooter raises" is a
+tested fact on any machine, not an observation about this one. `tests/test_browser_render.py` covers
+both layers: 24 tests, including a real Vite boot, a real compile error, and a real 320×240 Chromium
+screenshot read back from the PNG header. `tests/test_browser_render_agent.py` adds 10 for the ADK
+shell (skipped without `google-adk`).
+
+`RenderOutcome.width`/`height` are the **PNG's** dimensions, and `viewport` is what was asked for —
+with `full_page` the two differ, and ISSUE-041 needs the height the page actually has. Both land in
+session state (`render_width`/`render_height` and `render_viewport_width`/`render_viewport_height`).

@@ -1182,9 +1182,21 @@ This project builds an end-to-end system that takes a raw UI image (screenshot, 
 - Saves screenshot as ADK Artifact (by ID/version).
 
 **Acceptance Criteria:**
-- [ ] After valid JSX: `BrowserRenderAgent` produces a screenshot PNG stored as ADK Artifact.
-- [ ] Vite compile failure: `status="render_failed"` with stderr content in session state.
-- [ ] Screenshot is taken at the same resolution as the original input image.
+- [x] After valid JSX: `BrowserRenderAgent` produces a screenshot PNG stored as ADK Artifact.
+- [x] Vite compile failure: `status="render_failed"` with stderr content in session state.
+- [x] Screenshot is taken at the same resolution as the original input image.
+
+**Where it lives:** `src/codegen/browser_render.py` (the order and the cleanup, plain Python) +
+`BrowserRenderAgent` in `src/codegen/adk_agents.py` (the shell and the Artifact).
+`tests/test_browser_render.py` (24) and `tests/test_browser_render_agent.py` (10).
+
+**The third criterion, wired.** The viewport comes from `render_viewport` in session state, else
+from the profile image (`input_image` on the agent / `input_image_path` in state, read with
+`viewport_from_image()`), else 1280x800 — and the agent records which of the three it used in
+`render_viewport_source`. A profile that cannot be read is an error rather than a silent fall back,
+so "same resolution as the input image" cannot be claimed on a default. The PNG's real dimensions
+are compared against the viewport (width only when `full_page=True`, where the height is the
+content's).
 
 ---
 
