@@ -1306,10 +1306,10 @@ equal, as this issue says; UQ-05 calibrates them.
 - Document in `docs/observability.md`.
 
 **Acceptance Criteria:**
-- [ ] Running with `--debug-trace trace.json` produces a `trace.json`.
-- [ ] `trace.json` contains spans for: `IngestionAgent`, `ComponentizationAgent`, `CodeGenAgent`, `JSXValidatorAgent`, `BrowserRenderAgent`, `VisualComparisonAgent`, `OutputAssemblyAgent`.
-- [ ] Each span includes latency and status.
-- [ ] No observability code introduces latency > 50ms per span.
+- [x] Running with `--debug-trace trace.json` produces a `trace.json`.
+- [x] `trace.json` contains spans for: `IngestionAgent`, `ComponentizationAgent`, `CodeGenAgent`, `JSXValidatorAgent`, `BrowserRenderAgent`, `VisualComparisonAgent`, `OutputAssemblyAgent`.
+- [x] Each span includes latency and status.
+- [x] No observability code introduces latency > 50ms per span.
 
 ---
 
