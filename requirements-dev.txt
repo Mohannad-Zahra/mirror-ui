@@ -3,3 +3,5 @@
 pytest>=8.0
 pytest-cov>=5.0
 zss>=1.2
+# ISSUE-044: the tracing tests assert real spans
+opentelemetry-sdk>=1.20

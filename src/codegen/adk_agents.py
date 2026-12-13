@@ -31,6 +31,7 @@ from google.adk.tools import FunctionTool
 
 from src.codegen.assembly import DEFAULT_OUTPUT_DIR, assemble
 
+from src.observability.tracing import traced_agent, traced_tool
 from src.codegen.browser_render import (DEFAULT_TIMEOUT_MS, DEFAULT_VIEWPORT, RenderError,
                                        checked_viewport, may_render, render_page,
                                        render_work_dir, viewport_from_image)
@@ -68,6 +69,7 @@ STATE_RENDER_VIEWPORT_SOURCE = "render_viewport_source"   # "state" | "image" | 
 STATE_INPUT_IMAGE = "input_image_path"
 
 
+@traced_agent
 class IngestionAgent(BaseAgent):
     """Reads ui_tree.json (constructor `ui_tree_path`, or session state 'ui_tree_path'), validates it,
     and stores it in session state under 'ui_tree'. On failure it emits an error Event
@@ -95,6 +97,7 @@ class IngestionAgent(BaseAgent):
         yield Event(author=self.name, actions=EventActions(state_delta={STATE_UI_TREE: doc}))
 
 
+@traced_agent
 class CodeGenFanOutAgent(BaseAgent):
     """Generates every component for the UIR in session state ('ui_tree'), one depth level at a
     time, siblings in parallel (see `src.codegen.fanout.generate_tree`).
@@ -150,6 +153,7 @@ def build_codegen_fan_out(chat_for_role, *, name: str = "CodeGenFanOutAgent",
     return bound
 
 
+@traced_agent
 class JSXValidatorAgent(BaseAgent):
     """Runs the Babel gate over `codegen_files` from session state, applies the auto-fixes it can,
     and records `validation_status`.
@@ -197,6 +201,7 @@ class JSXValidatorAgent(BaseAgent):
         yield Event(author=self.name, actions=EventActions(state_delta=delta, escalate=terminal))
 
 
+@traced_agent
 class RepairAgent(BaseAgent):
     """Repairs the files `JSXValidatorAgent` classified as `needs_repair`.
 
@@ -234,6 +239,7 @@ class RepairAgent(BaseAgent):
         yield Event(author=self.name, actions=EventActions(state_delta=delta))
 
 
+@traced_agent
 class BrowserRenderAgent(BaseAgent):
     """Serves the validated page and photographs it (ISSUE-040).
 
@@ -314,6 +320,7 @@ class BrowserRenderAgent(BaseAgent):
         return checked_viewport(DEFAULT_VIEWPORT), "default"
 
 
+@traced_agent
 class VisualComparisonAgent(BaseAgent):
     """Scores the render against the profile and says which nodes are responsible (ISSUE-041).
 
@@ -363,6 +370,7 @@ class VisualComparisonAgent(BaseAgent):
         yield Event(author=self.name, actions=EventActions(state_delta=delta))
 
 
+@traced_agent
 class CorrectionPlannerAgent(BaseAgent):
     """Decides `accept` or `revise` and writes the targeted brief (ISSUE-042).
 
@@ -417,6 +425,7 @@ class CorrectionPlannerAgent(BaseAgent):
         yield Event(author=self.name, actions=EventActions(state_delta=delta))
 
 
+@traced_agent
 class TargetedCorrectionAgent(BaseAgent):
     """Rewrites only the components the brief names (ISSUE-042).
 
@@ -529,11 +538,13 @@ def build_targeted_correction(chat_for_role, *, name: str = "TargetedCorrectionA
                 {"_chat_for_role": staticmethod(chat_for_role)})()
 
 
-file_assembly_tool = FunctionTool(func=FileAssemblyTool().run)
-subtree_hash_tool = FunctionTool(func=verify_repeated_patterns)
-rag_retrieval_function_tool = FunctionTool(func=_rag_retrieval_function)
+file_assembly_tool = FunctionTool(func=traced_tool("FileAssemblyTool")(FileAssemblyTool().run))
+subtree_hash_tool = FunctionTool(func=traced_tool("subtree_hash_tool")(verify_repeated_patterns))
+rag_retrieval_function_tool = FunctionTool(
+    func=traced_tool("rag_retrieval_tool")(_rag_retrieval_function))
 
 
+@traced_agent
 class OutputAssemblyAgent(BaseAgent):
     """Writes the best candidate and its report, and turns the result into an exit code (ISSUE-043).
 

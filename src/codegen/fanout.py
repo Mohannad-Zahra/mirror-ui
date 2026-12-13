@@ -47,6 +47,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
+from src.observability.tracing import stage_span
+
 from src.codegen.codegen_agent import generate_jsx_async, role_for
 from src.codegen.uir_tagging import log_missing_ids, tag_coverage, tag_root_elements
 
@@ -454,6 +456,19 @@ async def generate_tree(root: Dict[str, Any], chat_for_role: ChatForRole, *,
     strict:        raise on the first failing node instead of recording a placeholder.
     on_event:      called as `on_event("node_start"|"node_done"|"node_failed"|"wave_done", payload)`.
     """
+    # ISSUE-044: `CodeGenAgent` in the issue's vocabulary is `CodeGenFanOutAgent` here; the span is
+    # the generation itself, so a trace shows model time separately from the render.
+    with stage_span("CodeGenAgent", component="src.codegen.fanout.generate_tree",
+                    max_concurrency=max_concurrency):
+        return await _generate_tree(
+            root, chat_for_role, rag_examples=rag_examples, component_entries=component_entries,
+            max_concurrency=max_concurrency, split_leaves=split_leaves, max_depth=max_depth,
+            strict=strict, state=state, on_event=on_event)
+
+
+async def _generate_tree(root: Dict[str, Any], chat_for_role: ChatForRole, *,
+                         rag_examples, component_entries, max_concurrency, split_leaves,
+                         max_depth, strict, state, on_event) -> GenerationResult:
     limit = max_concurrency if max_concurrency is not None else default_max_concurrency()
     if limit < 1:
         raise ValueError("max_concurrency must be >= 1")
@@ -464,9 +479,14 @@ async def generate_tree(root: Dict[str, Any], chat_for_role: ChatForRole, *,
     entries = component_entries or {}
     root_uid = node_id(root)
 
-    planned, waves = plan_components(
-        root, split_leaves=split_leaves, max_depth=max_depth,
-        component_ids=set(entries) | {uid for uid, _ in walk(root) if _.get("repeated_pattern")})
+    # ISSUE-044: the issue's acceptance criteria name this step `ComponentizationAgent`; the work is
+    # a function, so the span carries the stage name and the real symbol in `component=`.
+    with stage_span("ComponentizationAgent",
+                    component="src.codegen.fanout.plan_components",
+                    nodes=len(list(walk(root)))):
+        planned, waves = plan_components(
+            root, split_leaves=split_leaves, max_depth=max_depth,
+            component_ids=set(entries) | {uid for uid, _ in walk(root) if _.get("repeated_pattern")})
 
     # Names are assigned before any model call: the parent prompt lists its children by name, so
     # the shell can reference a component that does not exist yet.
