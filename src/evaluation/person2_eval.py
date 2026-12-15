@@ -16,6 +16,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from configs.config import RAG_VISUAL_RERANK_ENABLED
 from configs.profiles import get_profile
 from src.codegen.rag.embeddings import get_embedder
 from src.codegen.rag.retrieval import RAGRetrievalTool
@@ -81,6 +82,7 @@ async def run_person2_eval_async(
     device: Optional[str] = None,
     validator: Optional[Any] = None,
     limit: Optional[int] = None,
+    visual_rerank: Optional[bool] = None,
 ) -> Dict[str, Any]:
     eval_pairs = _load_eval_pairs(uir_dir, images_dir, manifest_path, limit)
 
@@ -89,6 +91,7 @@ async def run_person2_eval_async(
     if resolved_deep is None and enable_deep_metrics:
         resolved_deep = build_deep_metrics(device=device)
     retrieval_tool: Optional[RAGRetrievalTool] = None
+    rerank_enabled = RAG_VISUAL_RERANK_ENABLED if visual_rerank is None else bool(visual_rerank)
 
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
         tmp_path = Path(tmp_dir)
@@ -96,7 +99,12 @@ async def run_person2_eval_async(
             embedder = get_embedder("hash" if mock_llm else None)
             store = PatternStore(persist_dir=tmp_path / "rag_store", embedder=embedder)
             store.build(reset=True)
-            retrieval_tool = RAGRetrievalTool(store)
+            clip_encoder = getattr(resolved_deep, "encode_clip_image", None)
+            retrieval_tool = RAGRetrievalTool(
+                store,
+                visual_rerank=rerank_enabled,
+                clip_encoder=clip_encoder,
+            )
 
         sample_results: List[Dict[str, Any]] = []
         for uir_path, paired_img in eval_pairs:
@@ -109,6 +117,7 @@ async def run_person2_eval_async(
                 render=render,
                 input_image=paired_img,
                 retrieval_tool=retrieval_tool,
+                visual_rerank=rerank_enabled,
                 deep_metrics=resolved_deep,
                 validator=validator,
                 work_dir=tmp_path / "work",

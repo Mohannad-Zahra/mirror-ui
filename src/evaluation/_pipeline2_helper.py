@@ -22,11 +22,11 @@ from src.codegen.correction import make_correction, run_correction_loop
 from src.codegen.fanout import generate_tree
 from src.codegen.ingestion import ingest_ui_tree
 from src.codegen.llm_client import LLMRouter, chat_for
-from src.codegen.rag.retrieval import RAGRetrievalTool
+from src.codegen.rag.retrieval import RAGRetrievalTool, crop_node_region
 from src.codegen.rag.store import PatternStore
 from src.codegen.repair import make_repair
 from src.codegen.syntax_gate import run_syntax_loop, validate_files
-from src.codegen.visual_comparison import compare_render
+from src.codegen.visual_comparison import compare_render, load_image
 from src.codegen.visual_metrics import VisualComparator
 
 _COMPONENT_NAME_RE = re.compile(r"component\s+named\s+`?([A-Za-z_][A-Za-z0-9_]*)`?", re.I)
@@ -88,7 +88,13 @@ def build_mock_chat_for_role() -> Callable[[str], Callable[[Sequence[Mapping[str
     return _chat_for_role
 
 
-def _make_rag_lookup(retrieval_tool: Optional[RAGRetrievalTool]):
+def _make_rag_lookup(
+    retrieval_tool: Optional[RAGRetrievalTool],
+    *,
+    modality: Optional[str] = None,
+    input_image_array: Optional[Any] = None,
+    visual_rerank: Optional[bool] = None,
+):
     if retrieval_tool is None:
         return None
 
@@ -96,11 +102,19 @@ def _make_rag_lookup(retrieval_tool: Optional[RAGRetrievalTool]):
         ui_type = node.get("type") or "container"
         direction = node.get("direction")
         query = f"{ui_type} {node.get('text') or ''}".strip()
+        effective_modality = None if visual_rerank is False else modality
+        image_crop = (
+            crop_node_region(input_image_array, node.get("bounds"))
+            if effective_modality == "screenshot" and input_image_array is not None
+            else None
+        )
         return retrieval_tool.retrieve(
             query=query,
             top_k=2,
             ui_type=ui_type if ui_type != "container" else None,
             layout_direction=direction if direction in ("row", "column", "grid", "none") else None,
+            modality=effective_modality,
+            image_crop=image_crop,
         ).get("results", [])
 
     return _lookup
@@ -116,6 +130,7 @@ async def evaluate_one_uir_async(
     render: bool = False,
     input_image: Optional[Path] = None,
     retrieval_tool: Optional[RAGRetrievalTool] = None,
+    visual_rerank: Optional[bool] = None,
     deep_metrics: Optional[Any] = None,
     validator: Optional[Any] = None,
     work_dir: Optional[Path] = None,
@@ -140,7 +155,27 @@ async def evaluate_one_uir_async(
         if isinstance(c.get("template"), dict) and c["template"].get("id")
     }
 
-    rag_fn = _make_rag_lookup(retrieval_tool) if use_rag else None
+    modality = doc.get("modality")
+    loaded_image = None
+    if (
+        use_rag
+        and visual_rerank is not False
+        and modality == "screenshot"
+        and input_image is not None
+        and Path(input_image).exists()
+    ):
+        loaded_image = load_image(input_image)
+
+    rag_fn = (
+        _make_rag_lookup(
+            retrieval_tool,
+            modality=modality,
+            input_image_array=loaded_image,
+            visual_rerank=visual_rerank,
+        )
+        if use_rag
+        else None
+    )
     gen_res = await generate_tree(
         doc["root"],
         chat_factory,

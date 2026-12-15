@@ -431,24 +431,37 @@ class TorchDeepMetrics:
             )
         return float(np.clip(1.0 - float(dist.item()), 0.0, 1.0))
 
-    def clip(self, reference: np.ndarray, candidate: np.ndarray) -> float:
+    def _ensure_clip(self):
+        if self._clip_bundle is not None:
+            return self._clip_bundle
         import open_clip
+
+        model, _, preprocess = open_clip.create_model_and_transforms(
+            "ViT-B-32", pretrained="laion2b_s34b_b79k"
+        )
+        self._clip_bundle = (model.to(self.device).eval(), preprocess)
+        return self._clip_bundle
+
+    def encode_clip_image(self, image: np.ndarray) -> np.ndarray:
+        """Return L2-normalized 1-D float32 CLIP image embedding via _to_pil."""
         import torch
 
-        if self._clip_bundle is None:
-            model, _, preprocess = open_clip.create_model_and_transforms(
-                "ViT-B-32", pretrained="laion2b_s34b_b79k"
-            )
-            self._clip_bundle = (model.to(self.device).eval(), preprocess)
-        model, preprocess = self._clip_bundle
-        img_a = preprocess(self._to_pil(reference)).unsqueeze(0).to(self.device)
-        img_b = preprocess(self._to_pil(candidate)).unsqueeze(0).to(self.device)
+        model, preprocess = self._ensure_clip()
+        tensor = preprocess(self._to_pil(image)).unsqueeze(0).to(self.device)
         with torch.no_grad():
-            feat_a = model.encode_image(img_a)
-            feat_b = model.encode_image(img_b)
-            feat_a = feat_a / feat_a.norm(dim=-1, keepdim=True)
-            feat_b = feat_b / feat_b.norm(dim=-1, keepdim=True)
-            cos = float((feat_a * feat_b).sum().item())
+            feat = model.encode_image(tensor)
+            norm = feat.norm(dim=-1, keepdim=True).clamp(min=1e-12)
+            feat = feat / norm
+        vec = feat.squeeze(0).detach().cpu().numpy().astype(np.float32)
+        vec_norm = float(np.linalg.norm(vec))
+        if vec_norm > 0.0:
+            vec = (vec / vec_norm).astype(np.float32)
+        return vec
+
+    def clip(self, reference: np.ndarray, candidate: np.ndarray) -> float:
+        feat_a = self.encode_clip_image(reference)
+        feat_b = self.encode_clip_image(candidate)
+        cos = float(np.dot(feat_a, feat_b))
         return float(np.clip((cos + 1.0) / 2.0, 0.0, 1.0))
 
     def dreamsim(self, reference: np.ndarray, candidate: np.ndarray) -> float:
