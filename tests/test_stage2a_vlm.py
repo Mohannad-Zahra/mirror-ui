@@ -5,9 +5,11 @@ Unit tests for Stage 2A VLM Parsing and Validation.
 import pytest
 from PIL import Image
 
+from src.common.types import BoundingBox, StyleHints, UIElement
 from src.vision.stage2a_vlm import (
     _resolve_cuda_dtype,
     build_system_prompt,
+    deduplicate_elements,
     extract_json_from_text,
     infer_elements,
     map_screentag_label,
@@ -16,7 +18,7 @@ from src.vision.stage2a_vlm import (
     ScreenVLMInference,
     validate_and_filter_elements,
 )
-from configs.config import UI_TYPE_VOCABULARY
+from configs.config import SCREENVLM_NO_REPEAT_NGRAM_SIZE, UI_TYPE_VOCABULARY
 
 
 def test_build_system_prompt():
@@ -276,3 +278,82 @@ def test_screenvlm_load_model_supports_auto_model_for_image_text_to_text(monkeyp
     assert calls["model"] == eng.model_name
     assert calls["kwargs"]["attn_implementation"] == "sdpa"
     assert calls["eval"] is True
+
+
+def test_deduplicate_elements_precedence_and_threshold():
+    b1 = BoundingBox(10, 10, 100, 40)
+    b_high_iou = BoundingBox(12, 10, 100, 40)  # IoU ~ 0.96 >= 0.85
+    b_low_iou = BoundingBox(60, 10, 100, 40)   # IoU ~ 0.33 < 0.85
+
+    # 1. Duplicate same-type boxes collapse to first-seen
+    dup_same = deduplicate_elements([
+        UIElement(id="b_first", type="button", bounds=b1, style_hints=StyleHints()),
+        UIElement(id="b_second", type="button", bounds=b_high_iou, style_hints=StyleHints()),
+    ])
+    assert [e.id for e in dup_same] == ["b_first"]
+
+    # 2. Container seen first is replaced by overlapping specific non-container type
+    container_first = deduplicate_elements([
+        UIElement(id="c_0", type="container", bounds=b1, style_hints=StyleHints()),
+        UIElement(id="btn_0", type="button", bounds=b_high_iou, style_hints=StyleHints()),
+    ])
+    assert [(e.id, e.type) for e in container_first] == [("btn_0", "button")]
+
+    # 3. Specific type seen first drops overlapping container
+    specific_first = deduplicate_elements([
+        UIElement(id="btn_0", type="button", bounds=b1, style_hints=StyleHints()),
+        UIElement(id="c_0", type="container", bounds=b_high_iou, style_hints=StyleHints()),
+    ])
+    assert [(e.id, e.type) for e in specific_first] == [("btn_0", "button")]
+
+    # 4. Distinct non-container types are preserved even at high IoU
+    distinct_types = deduplicate_elements([
+        UIElement(id="btn_0", type="button", bounds=b1, style_hints=StyleHints()),
+        UIElement(id="txt_0", type="text_block", bounds=b_high_iou, style_hints=StyleHints()),
+    ])
+    assert [(e.id, e.type) for e in distinct_types] == [("btn_0", "button"), ("txt_0", "text_block")]
+
+    # 5. Low-IoU same-type boxes are preserved
+    low_iou = deduplicate_elements([
+        UIElement(id="btn_0", type="button", bounds=b1, style_hints=StyleHints()),
+        UIElement(id="btn_1", type="button", bounds=b_low_iou, style_hints=StyleHints()),
+    ])
+    assert [e.id for e in low_iou] == ["btn_0", "btn_1"]
+
+
+def test_screenvlm_generate_response_passes_no_repeat_ngram_size():
+    import torch
+
+    generate_calls = {}
+
+    class _DummyInputs(dict):
+        @property
+        def input_ids(self):
+            return self["input_ids"]
+
+        def to(self, device):
+            return self
+
+    class _DummyProcessor:
+        def apply_chat_template(self, messages, add_generation_prompt=True):
+            return "prompt"
+
+        def __call__(self, text, images, return_tensors="pt"):
+            return _DummyInputs({"input_ids": torch.tensor([[1, 2, 3]])})
+
+        def batch_decode(self, ids, skip_special_tokens=False):
+            return ["<screentag></screentag>"]
+
+    class _DummyModel:
+        def generate(self, **kwargs):
+            generate_calls.update(kwargs)
+            return torch.tensor([[1, 2, 3, 4, 5]])
+
+    eng = ScreenVLMInference(device="cpu")
+    eng.processor = _DummyProcessor()
+    eng.model = _DummyModel()
+
+    out = eng.generate_response(Image.new("RGB", (64, 64), color="white"))
+    assert out == "<screentag></screentag>"
+    assert generate_calls["no_repeat_ngram_size"] == SCREENVLM_NO_REPEAT_NGRAM_SIZE
+    assert generate_calls["do_sample"] is False

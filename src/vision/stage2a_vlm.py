@@ -21,12 +21,15 @@ from configs.config import (
     SCREENVLM_MODEL_NAME,
     SCREENVLM_NORM_SIZE,
     SCREENVLM_MAX_NEW_TOKENS,
+    SCREENVLM_NO_REPEAT_NGRAM_SIZE,
+    SCREENVLM_NMS_IOU_THRESHOLD,
     SCREENVLM_PROMPT,
     USE_4BIT_QUANTIZATION,
     MAX_PARSE_RETRIES,
     STAGE2A_REMOTE_ENABLED,
     UI_TYPE_VOCABULARY
 )
+from src.vision.geometry import iou
 from src.vision.remote_vlm import RemoteQwen2VLInference
 
 
@@ -259,6 +262,41 @@ def extract_json_from_text(raw_text: str) -> Optional[List[Dict[str, Any]]]:
     return None
 
 
+def deduplicate_elements(
+    elements: List[UIElement],
+    iou_threshold: float = SCREENVLM_NMS_IOU_THRESHOLD,
+) -> List[UIElement]:
+    """
+    Deduplicate heavily overlapping UI elements using deterministic NMS precedence.
+
+    When two boxes overlap with ``iou(a.bounds, b.bounds) >= iou_threshold``:
+    - Same ``type``: keep the first-seen element.
+    - One ``"container"`` and one specific non-container type: keep the specific
+      type (replacing ``"container"`` in place if it appeared first).
+    - Distinct non-container types: keep both.
+    """
+    kept: List[UIElement] = []
+    for elem in elements:
+        drop = False
+        replaced = False
+        for i, existing in enumerate(kept):
+            if iou(existing.bounds, elem.bounds) < iou_threshold:
+                continue
+            if existing.type == elem.type:
+                drop = True
+                break
+            if existing.type != "container" and elem.type == "container":
+                drop = True
+                break
+            if existing.type == "container" and elem.type != "container":
+                kept[i] = elem
+                replaced = True
+                break
+        if not drop and not replaced:
+            kept.append(elem)
+    return kept
+
+
 def validate_and_filter_elements(
     raw_elements: List[Dict[str, Any]],
     image_width: int,
@@ -331,7 +369,7 @@ def validate_and_filter_elements(
             style_hints=style
         ))
 
-    return valid_elements
+    return deduplicate_elements(valid_elements)
 
 
 def _resolve_cuda_dtype(torch_module: Any) -> Any:
@@ -557,6 +595,7 @@ class ScreenVLMInference:
                 **inputs,
                 max_new_tokens=SCREENVLM_MAX_NEW_TOKENS,
                 do_sample=False,
+                no_repeat_ngram_size=SCREENVLM_NO_REPEAT_NGRAM_SIZE,
             )
 
         prompt_length = inputs.input_ids.shape[1]
