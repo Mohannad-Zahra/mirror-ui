@@ -288,3 +288,55 @@ def test_evaluate_stage2a_iou_scales_raw_predictions_to_norm_size(tmp_path):
     assert "# Stage 2A Element Detection IoU Report" in md
     assert "| Mean IoU | 0.7500 |" in md
     assert "| `button` | 0.8500 |" in md
+
+
+def test_fetch_rico_pairs_skips_invalid_and_activity_null(tmp_path):
+    rows = [
+        # Only 1 valid element (no children) -> skipped
+        {
+            "image": Image.new("RGB", (1440, 2560), color="white"),
+            "ui_hierarchy": {
+                "bounds": [0, 0, 1440, 2560],
+                "componentLabel": "Group",
+                "children": [],
+            },
+        },
+        # activity: null with < 2 elements -> handled safely and skipped
+        {
+            "image": Image.new("RGB", (1440, 2560), color="white"),
+            "ui_hierarchy": {
+                "activity": None,
+                "bounds": [0, 0, 1440, 2560],
+                "componentLabel": "Group",
+                "children": [],
+            },
+        },
+        # First valid sample (>= 2 elements) -> saved as 0000
+        {
+            "image": Image.new("RGB", (1440, 2560), color="white"),
+            "ui_hierarchy": {
+                "activity": None,
+                "bounds": [0, 0, 1440, 2560],
+                "componentLabel": "Group",
+                "children": [
+                    {"bounds": [10, 10, 400, 120], "componentLabel": "Text Button", "children": []}
+                ],
+            },
+        },
+        # Second valid sample -> saved as 0001
+        {
+            "image": Image.new("RGB", (1440, 2560), color="black"),
+            "ui_hierarchy": {
+                "bounds": [0, 0, 1440, 2560],
+                "componentLabel": "Card",
+                "children": [
+                    {"bounds": [20, 20, 500, 200], "componentLabel": "Text", "children": []}
+                ],
+            },
+        },
+    ]
+    out_dir = tmp_path / "rico_filtered"
+    manifest = fetch_rico_pairs(out_dir=out_dir, limit=2, rows=rows)
+    assert len(manifest) == 2
+    assert [entry["id"] for entry in manifest] == ["0000", "0001"]
+    assert not (out_dir / "images" / "0002.png").exists()
