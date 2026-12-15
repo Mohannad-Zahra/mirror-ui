@@ -9,13 +9,14 @@ Composes the existing plain-Python Pipeline 2 stages:
 import asyncio
 import json
 import re
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
 from configs.profiles import ServingProfile, get_profile
 from src.codegen.assembly import COMPILING_STATUSES, assemble
-from src.codegen.browser_render import render_page, viewport_from_image
+from src.codegen.browser_render import DEFAULT_VIEWPORT, render_page, viewport_from_image
 from src.codegen.componentization import componentize
 from src.codegen.correction import make_correction, run_correction_loop
 from src.codegen.fanout import generate_tree
@@ -174,21 +175,33 @@ async def evaluate_one_uir_async(
 
     if render and compiled:
         comparator = VisualComparator(deep=deep_metrics)
-        viewport = viewport_from_image(str(input_image)) if input_image else None
+        viewport = viewport_from_image(str(input_image)) if input_image else DEFAULT_VIEWPORT
+        render_root = (
+            Path(work_dir) / uir_path.stem
+            if work_dir is not None
+            else Path(tempfile.mkdtemp(prefix="mirror_eval_render_"))
+        )
+        render_root.mkdir(parents=True, exist_ok=True)
+        screenshot_path = render_root / "render.png"
 
-        def _eval_candidate(cand_files: Mapping[str, str]) -> Dict[str, Any]:
-            rr = render_page(
-                cand_files,
-                work_dir=work_dir,
+        async def _eval_candidate_async(cand_files: Mapping[str, str]) -> Dict[str, Any]:
+            rr = await render_page(
+                dict(cand_files),
                 viewport=viewport,
+                screenshot_path=screenshot_path,
+                project_dir=None,
                 collect_boxes=True,
             )
+            if not rr.ok or rr.screenshot is None:
+                raise RuntimeError(
+                    rr.error or f"render failed at stage={rr.stage}: {rr.detail or rr.stderr}"
+                )
             cmp = compare_render(
                 doc,
-                rr.screenshot_path,
+                rr.screenshot,
                 rr.boxes,
                 input_image=str(input_image) if input_image else None,
-                render_size=rr.viewport,
+                render_size=rr.viewport or viewport,
                 comparator=comparator,
                 decide=True,
             )
@@ -198,20 +211,24 @@ async def evaluate_one_uir_async(
                 "visual_matching": cmp.matching,
             }
 
+        def _eval_candidate_sync(cand_files: Mapping[str, str]) -> Dict[str, Any]:
+            return asyncio.run(_eval_candidate_async(cand_files))
+
         try:
             if use_loops and not mock_llm:
-                loop_res = run_correction_loop(
+                loop_res = await asyncio.to_thread(
+                    run_correction_loop,
                     files,
-                    evaluate=_eval_candidate,
+                    evaluate=_eval_candidate_sync,
                     correct=make_correction(chat_factory),
                     component_names=gen_res.component_names,
                     ui_tree=doc,
                 )
                 files = dict(loop_res.files)
                 iterations = len(loop_res.history)
-                final_state = _eval_candidate(files)
+                final_state = await _eval_candidate_async(files)
             else:
-                final_state = _eval_candidate(files)
+                final_state = await _eval_candidate_async(files)
                 iterations = 1
 
             metrics = final_state["visual_metrics"]
