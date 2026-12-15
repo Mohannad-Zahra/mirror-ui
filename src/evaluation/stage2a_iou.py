@@ -12,6 +12,7 @@ Usage:
 
 import argparse
 import json
+import time
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -230,6 +231,7 @@ def evaluate_stage2a_iou(
     samples: Sequence[Tuple[str, Path, Optional[Path]]],
     predictions_by_id: Optional[Mapping[str, Sequence[Mapping[str, Any]]]] = None,
     vlm_engine: Optional[Any] = None,
+    progress: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """
     Evaluate Stage 2A bounding-box IoU across samples of (sample_id, annotation_path, image_path).
@@ -242,14 +244,22 @@ def evaluate_stage2a_iou(
     evaluated = 0
     failed_samples = 0
     engine = vlm_engine
+    show_progress = (predictions_by_id is None) if progress is None else progress
+    total_samples = len(samples)
+    eval_t0 = time.monotonic()
 
-    for sample_id, ann_path, image_path in samples:
+    if show_progress:
+        print(f"[stage2a_iou] Evaluating {total_samples} samples (live VLM inference)...", flush=True)
+
+    for idx, (sample_id, ann_path, image_path) in enumerate(samples, start=1):
+        sample_t0 = time.monotonic()
         loaded = _load_gt_from_annotation(ann_path)
         if loaded is None:
             continue
         gt_boxes, norm_size = loaded
 
         pred_boxes: List[Tuple[str, BoundingBox]] = []
+        sample_status = "offline"
         if predictions_by_id is not None:
             raw_preds = predictions_by_id.get(sample_id, [])
             pred_boxes = _parse_prediction_list(raw_preds)
@@ -257,6 +267,7 @@ def evaluate_stage2a_iou(
             if engine is None:
                 engine = create_default_vlm_engine()
             res = infer_elements(str(image_path), vlm_engine=engine)
+            sample_status = res.status
             if res.status != "success":
                 failed_samples += 1
             pred_boxes = _scale_pred_boxes_to_norm(
@@ -276,6 +287,19 @@ def evaluate_stage2a_iou(
         total_gt += matched["n_gt"]
         total_pred += matched["n_pred"]
         evaluated += 1
+
+        if show_progress:
+            sample_dt = time.monotonic() - sample_t0
+            elapsed = time.monotonic() - eval_t0
+            eta = (elapsed / idx) * (total_samples - idx) if idx > 0 else 0.0
+            gt_ious = matched["gt_ious"]
+            sample_iou = (sum(gt_ious) / len(gt_ious)) if gt_ious else 0.0
+            print(
+                f"[stage2a_iou] [{idx}/{total_samples}] id={sample_id} status={sample_status} "
+                f"gt={matched['n_gt']} pred={matched['n_pred']} sample_iou={sample_iou:.4f} "
+                f"({sample_dt:.1f}s | elapsed={elapsed:.1f}s | eta={eta:.1f}s)",
+                flush=True,
+            )
 
     mean_iou = round(sum(all_gt_ious) / len(all_gt_ious), 4) if all_gt_ious else 0.0
     precision_50 = round(total_tp_50 / total_pred, 4) if total_pred > 0 else 0.0
