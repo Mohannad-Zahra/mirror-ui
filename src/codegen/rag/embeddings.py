@@ -10,6 +10,7 @@ import math
 import os
 import re
 import zlib
+from typing import Optional
 
 from configs.config import RAG_EMBEDDER_DEFAULT
 
@@ -38,10 +39,13 @@ class HashEmbedder:
 
 
 class SentenceTransformerEmbedder:
-    """Any sentence-transformers model on CPU. The model loads on first use, not at import."""
+    """Any sentence-transformers model (CPU by default). Loads on first use, not at import."""
 
-    def __init__(self, model_id: str):
-        self.model_id, self.name, self._m = model_id, model_id, None
+    def __init__(self, model_id: str, device: Optional[str] = None):
+        self.model_id = model_id
+        self.device = device or os.environ.get("MIRROR_UI_EMBEDDER_DEVICE") or "cpu"
+        self.name = model_id
+        self._m = None
 
     def _model(self):
         if self._m is None:
@@ -49,7 +53,7 @@ class SentenceTransformerEmbedder:
                 from sentence_transformers import SentenceTransformer
             except ImportError as e:
                 raise RuntimeError("pip install sentence-transformers (or use the 'hash' embedder)") from e
-            self._m = SentenceTransformer(self.model_id, device="cpu")
+            self._m = SentenceTransformer(self.model_id, device=self.device)
         return self._m
 
     def embed_documents(self, texts):
@@ -64,17 +68,17 @@ class SentenceTransformerEmbedder:
 class Qwen3EmbeddingClient(SentenceTransformerEmbedder):
     """Qwen3-Embedding via sentence-transformers. size: "0.6b" (default), "4b" or "8b"."""
 
-    def __init__(self, size: str = "0.6b"):
-        super().__init__(_QWEN3[size.lower()])
+    def __init__(self, size: str = "0.6b", device: Optional[str] = None):
+        super().__init__(_QWEN3[size.lower()], device=device)
 
 
-def get_embedder(spec=None):
+def get_embedder(spec=None, device: Optional[str] = None):
     spec = (spec or os.environ.get("MIRROR_UI_EMBEDDER") or RAG_EMBEDDER_DEFAULT).strip()
     kind, _, arg = spec.partition(":")
     if kind == "hash":
         return HashEmbedder(int(arg) if arg else 256)
     if kind == "st" and arg:
-        return SentenceTransformerEmbedder(arg)
+        return SentenceTransformerEmbedder(arg, device=device)
     if spec.lower().startswith("qwen3-") and spec.lower()[6:] in _QWEN3:
-        return Qwen3EmbeddingClient(spec.lower()[6:])
+        return Qwen3EmbeddingClient(spec.lower()[6:], device=device)
     raise ValueError(f"unknown embedder {spec!r}; use qwen3-0.6b|qwen3-4b|qwen3-8b|st:<model>|hash[:dim]")

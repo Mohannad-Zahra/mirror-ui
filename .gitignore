@@ -10,6 +10,7 @@ htmlcov/
 
 # Pipeline execution outputs
 outputs/
+eval_results/
 # ISSUE-043 writes the generated project here by default
 out/
 
