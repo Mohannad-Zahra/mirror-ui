@@ -1,7 +1,7 @@
 # Benchmark Gate 2: Model Tiering & Routing Ablation (`ISSUE-050`)
 
-- **Dataset:** `tests/fixtures/uir_samples` (20 UIR samples)
-- **Execution Mode:** `mock-llm`
+- **Dataset:** `eval_results/paired_manifest.json` (20 UIR samples)
+- **Execution Mode:** `live`
 - **Profile Mapping (`configs/profiles.py`):**
   - `(A)` `laptop` profile with RAG + repair/correction loops disabled (`3B one-shot`)
   - `(B)` `laptop` profile with RAG + loops enabled (`3B + RAG + Loops`)
@@ -12,15 +12,15 @@
 
 | Arm | Configuration | Mode | CPR | Mean SSIM | Mean CW-SSIM | Element Match | CLIP | DreamSim | Mean Latency (s) | Peak VRAM (MB) |
 |---|---|---|---|---|---|---|---|---|---|---|
-| `A` | 3B one-shot (no RAG, no loops) | `mock-llm` | 1.0000 | N/A | N/A | N/A | N/A | N/A | 0.0944 | N/A |
-| `B` | 3B + RAG + Loops (--profile laptop) | `mock-llm` | 1.0000 | N/A | N/A | N/A | N/A | N/A | 0.0828 | N/A |
-| `C` | 7B + RAG + Loops (all-7B override) | `mock-llm` | 1.0000 | N/A | N/A | N/A | N/A | N/A | 0.0895 | N/A |
-| `D` | Hybrid 3B naming/leaf + 7B rest (--profile benchmark) | `mock-llm` | 1.0000 | N/A | N/A | N/A | N/A | N/A | 0.0842 | N/A |
+| `A` | 3B one-shot (no RAG, no loops) | `live` | 0.0500 | 0.9282 | 0.7002 | 0.0085 | 0.6620 | 0.3623 | 6.6754 | 18252.0000 |
+| `B` | 3B + RAG + Loops (--profile laptop) | `live` | 0.0500 | N/A | N/A | N/A | N/A | N/A | 3.4348 | 18252.0000 |
+| `C` | 7B + RAG + Loops (all-7B override) | `live` | 0.0500 | N/A | N/A | N/A | N/A | N/A | 3.3804 | 18252.0000 |
+| `D` | Hybrid 3B naming/leaf + 7B rest (--profile benchmark) | `live` | 0.0500 | 0.6048 | 0.4926 | 0.0000 | 0.7222 | 0.2005 | 4.8028 | 18252.0000 |
 
 ## Gate 2 Status
 
-- Live `(B)` requires a running `--profile laptop` Ollama endpoint (`qwen2.5-coder:3b`), and live `(C)`/`(D)` require a `>= 16 GB VRAM` vLLM server serving `Qwen/Qwen2.5-Coder-7B-Instruct-AWQ` + `Qwen/Qwen2.5-Coder-3B-Instruct`.
-- Live Ollama 3B + vLLM 7B-AWQ (`>= 16 GB VRAM`) + paired Design2Code runs are still required before locking `configs/profiles.py` defaults.
+- **Observed Live Result:** All 4 arms ran in `live` mode on `eval_results/paired_manifest.json` (20 samples, `peak_vram_mb = 18252.0`). `CPR = 0.0500` across all arms due to `4096`-token context-length rejections on 19/20 samples (`ModelRoute.max_tokens = 3072`). Arms `A` and `D` produced visual metrics on the single passing sample (`11_d2c.json`), while Arms `B` and `C` had `N/A` visual metrics due to render/import failure.
+- **Profile Decision:** `configs/profiles.py` retains the hybrid default (`3B` naming/leaf + `7B` shell/planner/repair/correction) pending the Milestone 3 re-run with prompt-budgeting and import-rewriting harness fixes.
 
 ## Reproducible Commands
 
