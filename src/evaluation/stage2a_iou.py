@@ -1,0 +1,329 @@
+"""
+ISSUE-025: IoU evaluation harness for Stage 2A UI element detection.
+
+Supports:
+- Live Stage 2A evaluation on paired images + RICO annotations (--images-dir or --manifest)
+- Offline prediction evaluation (--predictions) against RICO or UIR-style GT annotations
+
+Usage:
+    python -m src.evaluation.stage2a_iou --rico-dir data/rico/semantic_annotations --images-dir <dir> --samples 100
+    python -m src.evaluation.stage2a_iou --rico-dir data/rico/semantic_annotations --predictions preds.json
+"""
+
+import argparse
+import json
+from collections import defaultdict
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+import numpy as np
+from scipy.optimize import linear_sum_assignment
+
+from configs.config import MAX_IMAGE_DIMENSION, UI_TYPE_VOCABULARY
+from src.calibration.rico import load_rico_sample
+from src.common.types import BoundingBox, EnrichedUIElement
+from src.vision.geometry import iou
+from src.vision.stage2a_vlm import infer_elements, map_screentag_label
+
+# Exact class IDs from creative-graphic-design/Rico + string componentLabel variants
+RICO_ID_TO_NAME: Dict[str, str] = {
+    "0": "Text",
+    "1": "Image",
+    "2": "Icon",
+    "3": "Text Button",
+    "4": "List Item",
+    "5": "Input",
+    "6": "Background Image",
+    "7": "Card",
+    "8": "Web View",
+    "9": "Radio Button",
+    "10": "Drawer",
+    "11": "Checkbox",
+    "12": "Advertisement",
+    "13": "Modal",
+    "14": "Pager Indicator",
+    "15": "Slider",
+    "16": "On/Off Switch",
+    "17": "Button Bar",
+    "18": "Toolbar",
+    "19": "Number Stepper",
+    "20": "Multi-Tab",
+    "21": "Date Picker",
+    "22": "Map View",
+    "23": "Video",
+    "24": "Bottom Navigation",
+}
+
+RICO_TO_UIR_TYPE: Dict[str, str] = {
+    "text": "text_block",
+    "image": "image",
+    "icon": "icon",
+    "text button": "button",
+    "list item": "container",
+    "input": "input",
+    "edittext": "input",
+    "background image": "image",
+    "card": "card",
+    "web view": "section",
+    "radio button": "radio",
+    "drawer": "sidebar",
+    "checkbox": "checkbox",
+    "advertisement": "container",
+    "modal": "modal",
+    "pager indicator": "navbar",
+    "slider": "input",
+    "on/off switch": "switch",
+    "button bar": "navbar",
+    "toolbar": "navbar",
+    "number stepper": "input",
+    "multi-tab": "tab",
+    "date picker": "select",
+    "map view": "image",
+    "video": "image",
+    "bottom navigation": "navbar",
+    "group": "container",
+}
+
+
+def normalize_rico_type(raw_label: str) -> str:
+    """Map a RICO integer ID or componentLabel string into UI_TYPE_VOCABULARY."""
+    key = str(raw_label).strip()
+    if key in RICO_ID_TO_NAME:
+        key = RICO_ID_TO_NAME[key]
+    lowered = key.lower()
+    if lowered in RICO_TO_UIR_TYPE:
+        return RICO_TO_UIR_TYPE[lowered]
+    mapped = map_screentag_label(lowered)
+    return mapped if mapped in UI_TYPE_VOCABULARY else "container"
+
+
+def _box_from_dict(raw: Mapping[str, Any]) -> Optional[BoundingBox]:
+    b = raw.get("bounds", raw)
+    if not isinstance(b, Mapping):
+        return None
+    try:
+        x = float(b["x"])
+        y = float(b["y"])
+        w = float(b.get("w", b.get("width")))
+        h = float(b.get("h", b.get("height")))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if w <= 0.0 or h <= 0.0:
+        return None
+    return BoundingBox(x=x, y=y, w=w, h=h)
+
+
+def match_predictions_to_gt(
+    gt_boxes: Sequence[Tuple[str, BoundingBox]],
+    pred_boxes: Sequence[Tuple[str, BoundingBox]],
+    iou_threshold: float = 0.50,
+) -> Dict[str, Any]:
+    """
+    Class-agnostic Hungarian assignment maximizing total IoU.
+    Unmatched GT boxes count as 0.0 IoU in mean_iou and per_type_iou.
+    """
+    n_gt, n_pred = len(gt_boxes), len(pred_boxes)
+    if n_gt == 0 or n_pred == 0:
+        return {
+            "gt_ious": [0.0] * n_gt,
+            "tp_50": 0,
+            "n_gt": n_gt,
+            "n_pred": n_pred,
+            "matches": [],
+        }
+
+    iou_mat = np.zeros((n_gt, n_pred), dtype=np.float64)
+    for i, (_, g_box) in enumerate(gt_boxes):
+        for j, (_, p_box) in enumerate(pred_boxes):
+            iou_mat[i, j] = iou(g_box, p_box)
+
+    row_ind, col_ind = linear_sum_assignment(-iou_mat)
+    gt_ious = [0.0] * n_gt
+    tp_50 = 0
+    matches = []
+    for r, c in zip(row_ind, col_ind):
+        val = float(iou_mat[r, c])
+        gt_ious[r] = val
+        if val >= iou_threshold:
+            tp_50 += 1
+        matches.append((int(r), int(c), val))
+
+    return {
+        "gt_ious": gt_ious,
+        "tp_50": tp_50,
+        "n_gt": n_gt,
+        "n_pred": n_pred,
+        "matches": matches,
+    }
+
+
+def _load_gt_from_annotation(path: Path) -> Optional[Tuple[List[Tuple[str, BoundingBox]], Tuple[int, int]]]:
+    rico = load_rico_sample(path)
+    if rico is not None:
+        elements, _, norm_size = rico
+        return [(normalize_rico_type(el.type), el.bounds) for el in elements], norm_size
+
+    data = json.loads(path.read_text(encoding="utf-8"))
+    raw_elems = data.get("elements") if isinstance(data, dict) else data
+    if not isinstance(raw_elems, list):
+        return None
+    gt: List[Tuple[str, BoundingBox]] = []
+    for item in raw_elems:
+        if not isinstance(item, Mapping):
+            continue
+        box = _box_from_dict(item)
+        if box is not None:
+            gt.append((normalize_rico_type(str(item.get("type", "container"))), box))
+    return (gt, (MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION)) if gt else None
+
+
+def _find_paired_image(ann_path: Path, images_dir: Path) -> Optional[Path]:
+    for ext in (".png", ".jpg", ".jpeg", ".webp"):
+        cand = images_dir / f"{ann_path.stem}{ext}"
+        if cand.exists():
+            return cand
+    return None
+
+
+def _parse_prediction_list(items: Sequence[Mapping[str, Any]]) -> List[Tuple[str, BoundingBox]]:
+    out: List[Tuple[str, BoundingBox]] = []
+    for item in items:
+        if not isinstance(item, Mapping):
+            continue
+        box = _box_from_dict(item)
+        if box is not None:
+            out.append((map_screentag_label(str(item.get("type", "container"))), box))
+    return out
+
+
+def evaluate_stage2a_iou(
+    samples: Sequence[Tuple[str, Path, Optional[Path]]],
+    predictions_by_id: Optional[Mapping[str, Sequence[Mapping[str, Any]]]] = None,
+    vlm_engine: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    Evaluate Stage 2A bounding-box IoU across samples of (sample_id, annotation_path, image_path).
+    """
+    all_gt_ious: List[float] = []
+    per_type_ious: Dict[str, List[float]] = defaultdict(list)
+    total_tp_50 = 0
+    total_gt = 0
+    total_pred = 0
+    evaluated = 0
+    failed_samples = 0
+
+    for sample_id, ann_path, image_path in samples:
+        loaded = _load_gt_from_annotation(ann_path)
+        if loaded is None:
+            continue
+        gt_boxes, _ = loaded
+
+        pred_boxes: List[Tuple[str, BoundingBox]] = []
+        if predictions_by_id is not None:
+            raw_preds = predictions_by_id.get(sample_id, [])
+            pred_boxes = _parse_prediction_list(raw_preds)
+        elif image_path is not None:
+            res = infer_elements(str(image_path), vlm_engine=vlm_engine)
+            if res.status != "success":
+                failed_samples += 1
+            pred_boxes = [(el.type, el.bounds) for el in res.elements]
+        else:
+            continue
+
+        matched = match_predictions_to_gt(gt_boxes, pred_boxes, iou_threshold=0.50)
+        for (gt_type, _), gt_iou in zip(gt_boxes, matched["gt_ious"]):
+            all_gt_ious.append(gt_iou)
+            per_type_ious[gt_type].append(gt_iou)
+        total_tp_50 += matched["tp_50"]
+        total_gt += matched["n_gt"]
+        total_pred += matched["n_pred"]
+        evaluated += 1
+
+    mean_iou = round(sum(all_gt_ious) / len(all_gt_ious), 4) if all_gt_ious else 0.0
+    precision_50 = round(total_tp_50 / total_pred, 4) if total_pred > 0 else 0.0
+    recall_50 = round(total_tp_50 / total_gt, 4) if total_gt > 0 else 0.0
+    f1_50 = (
+        round(2 * precision_50 * recall_50 / (precision_50 + recall_50), 4)
+        if (precision_50 + recall_50) > 0
+        else 0.0
+    )
+
+    return {
+        "mean_iou": mean_iou,
+        "per_type_iou": {
+            t: round(sum(vals) / len(vals), 4)
+            for t, vals in sorted(per_type_ious.items())
+        },
+        "precision_at_50": precision_50,
+        "recall_at_50": recall_50,
+        "f1_at_50": f1_50,
+        "sample_count": evaluated,
+        "failed_inference_count": failed_samples,
+    }
+
+
+def _load_samples_and_predictions(
+    rico_dir: Optional[Path],
+    images_dir: Optional[Path],
+    manifest: Optional[Path],
+    predictions_path: Optional[Path],
+    limit: int,
+) -> Tuple[List[Tuple[str, Path, Optional[Path]]], Optional[Dict[str, Any]]]:
+    predictions_by_id: Optional[Dict[str, Any]] = None
+    if predictions_path is not None:
+        raw = json.loads(predictions_path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict) and "elements" in raw:
+            # Single-file format (e.g. tests/fixtures/cards_page_vlm.json)
+            predictions_by_id = {"default": raw["elements"]}
+        elif isinstance(raw, dict):
+            predictions_by_id = raw
+        else:
+            raise ValueError(f"Unsupported predictions JSON structure in {predictions_path}")
+
+    samples: List[Tuple[str, Path, Optional[Path]]] = []
+    if manifest is not None:
+        entries = json.loads(manifest.read_text(encoding="utf-8"))
+        for idx, entry in enumerate(entries[:limit]):
+            ann = Path(entry["annotation"])
+            img = Path(entry["image"]) if entry.get("image") else None
+            sid = str(entry.get("id", ann.stem or f"sample_{idx}"))
+            samples.append((sid, ann, img))
+    elif rico_dir is not None:
+        for ann in sorted(Path(rico_dir).rglob("*.json")):
+            img = _find_paired_image(ann, images_dir) if images_dir is not None else None
+            if predictions_by_id is None and img is None:
+                continue
+            sid = ann.stem if (predictions_by_id is None or ann.stem in predictions_by_id) else "default"
+            if predictions_by_id is not None and sid not in predictions_by_id:
+                continue
+            samples.append((sid, ann, img))
+            if len(samples) >= limit:
+                break
+    elif predictions_path is not None:
+        # Self-contained fixture run (GT == predictions file unless manifest given)
+        samples.append(("default", predictions_path, None))
+
+    return samples, predictions_by_id
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Evaluate Stage 2A bounding-box IoU (ISSUE-025).")
+    parser.add_argument("--rico-dir", type=Path, default=None)
+    parser.add_argument("--images-dir", type=Path, default=None)
+    parser.add_argument("--manifest", type=Path, default=None)
+    parser.add_argument("--predictions", type=Path, default=None)
+    parser.add_argument("--samples", type=int, default=100)
+    parser.add_argument("--out", type=Path, default=Path("eval_results/stage2a_iou.json"))
+    args = parser.parse_args()
+
+    samples, predictions_by_id = _load_samples_and_predictions(
+        args.rico_dir, args.images_dir, args.manifest, args.predictions, args.samples
+    )
+    report = evaluate_stage2a_iou(samples, predictions_by_id=predictions_by_id)
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report, indent=2))
+
+
+if __name__ == "__main__":
+    main()

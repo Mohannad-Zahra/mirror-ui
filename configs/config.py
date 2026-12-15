@@ -1,6 +1,6 @@
 ﻿"""
 Project Configuration
-Contains standard settings for Stage 1 (Preprocessing) and Stage 2A (Qwen2-VL Inference).
+Contains standard settings for Stage 1 (Preprocessing) and Stage 2A (ScreenVLM / Qwen2-VL Inference).
 """
 
 # Maximum resolution for the longest dimension of the image
@@ -9,8 +9,17 @@ MAX_IMAGE_DIMENSION = 1280
 # PDF rendering resolution (DPI)
 PDF_DPI = 150
 
-# Default Hugging Face model identifier for Qwen2-VL
-DEFAULT_MODEL_NAME = "Qwen/Qwen2-VL-7B-Instruct"
+# Default Hugging Face model identifier for Stage 2A VLM
+DEFAULT_MODEL_NAME = "docling-project/ScreenVLM"
+
+# ScreenVLM defaults (compact 316M Idefics3-based complete screen parser)
+SCREENVLM_MODEL_NAME = "docling-project/ScreenVLM"
+SCREENVLM_NORM_SIZE = 500
+SCREENVLM_MAX_NEW_TOKENS = 6192
+SCREENVLM_PROMPT = "Generate the screen representation for this UI:"
+
+# Qwen2-VL fallback / sketch-capable model identifiers
+QWEN_MODEL_NAME = "Qwen/Qwen2-VL-7B-Instruct"
 
 # Smaller model option for quick local testing on lower VRAM
 LIGHTWEIGHT_MODEL_NAME = "Qwen/Qwen2-VL-2B-Instruct"

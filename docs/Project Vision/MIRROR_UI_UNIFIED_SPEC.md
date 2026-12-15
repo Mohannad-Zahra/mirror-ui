@@ -68,7 +68,7 @@ $$\text{User Story Progress (\%)} = \frac{\text{Checked Child Issues in Story Ta
 
 ### 2.1 Architecture Philosophy (Reconciled Decisions)
 This specification reconciles earlier planning drafts into one authoritative design:
-1. **Open-Weight, Local-First Inference:** Uses self-hosted `Qwen2-VL-7B` (Pipeline 1) and `Qwen2.5-Coder` via `vLLM` / `Ollama` (Pipeline 2) instead of paid external frontier APIs (Claude/GPT-4o).
+1. **Open-Weight, Local-First Inference:** Uses self-hosted `docling-project/ScreenVLM` (default Stage 2A screenshot parser, with `Qwen2-VL-7B` available as fallback/remote option) and `Qwen2.5-Coder` via `vLLM` / `Ollama` (Pipeline 2) instead of paid external frontier APIs (Claude/GPT-4o).
 2. **Workflow-of-Agents over Unconstrained Swarms:** Pipeline 2 uses Google ADK (`SequentialAgent`, `ParallelAgent`, `LoopAgent`, `Custom` agents). Deterministic tools handle everything except the four places needing generative flexibility backed by external non-LLM verification: component naming, code generation, syntax repair, and visual self-correction.
 3. **Profile-Tiered Visual Ensemble:** Replaces single-metric or 2-metric (SSIM+CLIP) checks with CW-SSIM + element matching + CLIP in Laptop mode, expanding to the full 5-metric ensemble (+ LPIPS + DreamSim gate) in Benchmark mode.
 4. **CLI + Gradio Portfolio Demo:** Primary interface is a reproducible CLI (`run_codegen_pipeline.py`) paired with a Hugging Face Spaces ZeroGPU Gradio web demo (replacing an unbuilt standalone FastAPI service).
@@ -83,8 +83,8 @@ Pipeline 1 is **feedforward and deterministic at inference time** (no visual sel
    - Modality detection classifying input as `screenshot`, `wireframe`, or `sketch`.
    - Sketch cleaning (thresholding/denoising) and resolution capping while recording `(scale_x, scale_y)`.
 2. **Stage 2A — VLM Element Detection (Parallel Branch A):**
-   - `Qwen2-VL-7B-Instruct` (4-bit BitsAndBytes; optional Kaggle QLoRA fine-tuning on RICO/WebSight).
-   - Emits element `type` (from 26-type vocabulary), bounding box, and style hints (`background`, `border`, `rounded`, `shadow`), with retry + post-parse validation.
+   - `docling-project/ScreenVLM` (default compact 316M ScreenTag parser mapped across 55 classes into the 26-type UIR vocabulary) with `Qwen2-VL-7B-Instruct` retained via `QWEN_MODEL_NAME` for sketch/wireframe fallback and remote Gradio Space inference.
+   - Emits element `type` (from 26-type vocabulary), bounding box, and optional style hints, with retry + post-parse validation.
 3. **Stage 2B — Deterministic OCR (Parallel Branch B):**
    - `PaddleOCR` (`DB++` detector + `SVTR`/`CRNN` recognizer) extracting exact text strings and polygon → AABB bounding boxes.
 4. **Stage 3 — Spatial Fusion:**

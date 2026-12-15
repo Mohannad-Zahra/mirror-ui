@@ -1,8 +1,8 @@
 """
 Pipeline Orchestrator (Person 1 CV Pipeline: Stage 1 -> Stage 2A + Stage 2B)
 
-Connects Input Preprocessing, then runs Qwen2-VL Element Inference (Stage 2A) and
-PaddleOCR Text Extraction (Stage 2B) in parallel on the same normalized image.
+Connects Input Preprocessing, then runs ScreenVLM / Qwen2-VL Element Inference (Stage 2A)
+and PaddleOCR Text Extraction (Stage 2B) in parallel on the same normalized image.
 Includes an optional debug visualization tool to overlay bounding boxes.
 """
 
@@ -12,9 +12,9 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, Any, List, Optional, Tuple
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from configs.config import PDF_DPI
+from configs.config import DEFAULT_MODEL_NAME, PDF_DPI, STAGE2A_REMOTE_ENABLED
 from src.vision.stage1_preprocessing import load_pdf_as_image, preprocess_image
-from src.vision.stage2a_vlm import infer_elements, Qwen2VLInference
+from src.vision.stage2a_vlm import infer_elements, Qwen2VLInference, ScreenVLMInference
 from src.vision.stage2b_ocr import extract_text_regions
 from src.vision.stage3_fusion import orphans_to_text_blocks, run_stage3
 from src.vision.stage4_containment import build_containment_tree
@@ -97,9 +97,9 @@ def draw_debug_overlay(
 def run_pipeline(
     input_file_path: str,
     output_dir: str = "outputs",
-    model_name: str = "Qwen/Qwen2-VL-7B-Instruct",
+    model_name: str = DEFAULT_MODEL_NAME,
     use_4bit: bool = True,
-    vlm_engine: Optional[Qwen2VLInference] = None,
+    vlm_engine: Optional[Any] = None,
     save_debug_image: bool = True,
     run_ocr: bool = True,
     ocr_engine: Optional[Any] = None
@@ -112,7 +112,7 @@ def run_pipeline(
         output_dir: Folder to store normalized images, debug overlays, and JSON results.
         model_name: Hugging Face model id.
         use_4bit: Whether to load model with 4-bit quantization.
-        vlm_engine: Optional pre-loaded Qwen2VLInference instance.
+        vlm_engine: Optional pre-loaded VLM inference instance (ScreenVLMInference or Qwen2VLInference).
         save_debug_image: Whether to generate a bounding box overlay PNG.
         run_ocr: Whether to run Stage 2B (PaddleOCR). On by default.
         ocr_engine: Optional pre-built OCR engine (mainly for tests).
@@ -134,9 +134,20 @@ def run_pipeline(
     print(f"  Normalized size   : {stage1_res.normalized_size}")
     print(f"  Resize ratio      : {stage1_res.resize_ratio:.4f}")
 
-    print(f"\n=== [Stage 2A] VLM element inference (Qwen2-VL) + [Stage 2B] OCR, in parallel ===")
+    print(f"\n=== [Stage 2A] VLM element inference ({model_name}) + [Stage 2B] OCR, in parallel ===")
     if vlm_engine is None:
-        vlm_engine = Qwen2VLInference(model_name=model_name, use_4bit=use_4bit)
+        if STAGE2A_REMOTE_ENABLED:
+            vlm_engine = Qwen2VLInference(use_remote=True)
+        elif "screenvlm" in model_name.lower():
+            if stage1_res.input_type in ("wireframe", "sketch"):
+                print(
+                    f"  [2A] Warning: ScreenVLM is optimized for web screenshots "
+                    f"(detected modality: {stage1_res.input_type}); consider passing "
+                    "QWEN_MODEL_NAME for sketch/wireframe inputs."
+                )
+            vlm_engine = ScreenVLMInference(model_name=model_name, use_4bit=use_4bit)
+        else:
+            vlm_engine = Qwen2VLInference(model_name=model_name, use_4bit=use_4bit)
 
     image_path = stage1_res.normalized_image_path
     # Both stages only read the same normalized image file and share no state.

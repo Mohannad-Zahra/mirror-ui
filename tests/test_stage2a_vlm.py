@@ -2,9 +2,18 @@
 Unit tests for Stage 2A VLM Parsing and Validation.
 """
 
+import pytest
+from PIL import Image
+
 from src.vision.stage2a_vlm import (
+    _resolve_cuda_dtype,
     build_system_prompt,
     extract_json_from_text,
+    infer_elements,
+    map_screentag_label,
+    parse_screentag_to_raw_elements,
+    Qwen2VLInference,
+    ScreenVLMInference,
     validate_and_filter_elements,
 )
 from configs.config import UI_TYPE_VOCABULARY
@@ -96,3 +105,134 @@ def test_validate_and_filter_elements():
     assert valid[0].type == "button"
     assert valid[1].id == "elem_4"
     assert valid[1].type == "container"  # coerced fallback
+
+
+def test_map_screentag_label_covers_55_classes_and_fallback():
+    assert map_screentag_label("navigation_bar") == "navbar"
+    assert map_screentag_label("utility_button") == "button"
+    assert map_screentag_label("search_field") == "input"
+    assert map_screentag_label("text_input") == "input"
+    assert map_screentag_label("heading") == "text_block"
+    assert map_screentag_label("radiobox") == "radio"
+    assert map_screentag_label("toggles") == "switch"
+    assert map_screentag_label("logo") == "image"
+    assert map_screentag_label("unknown_custom_tag") == "container"
+    for mapped in [
+        map_screentag_label("navigation_bar"),
+        map_screentag_label("utility_button"),
+        map_screentag_label("search_field"),
+        map_screentag_label("heading"),
+    ]:
+        assert mapped in UI_TYPE_VOCABULARY
+
+
+def test_parse_screentag_to_raw_elements_scales_coordinates():
+    screentag_output = """<screentag>
+<navigation_bar><loc_0><loc_0><loc_500><loc_50>
+  <link><loc_25><loc_10><loc_75><loc_40>Home</link>
+</navigation_bar>
+<button><loc_100><loc_200><loc_200><loc_250>Submit</button>
+</screentag>"""
+    raw = parse_screentag_to_raw_elements(screentag_output, image_width=1000, image_height=800)
+    assert raw is not None
+    assert len(raw) == 3
+
+    assert raw[0]["type"] == "navbar"
+    assert raw[0]["bounds"] == {"x": 0.0, "y": 0.0, "w": 1000.0, "h": 80.0}
+
+    assert raw[1]["type"] == "link"
+    assert raw[1]["bounds"] == {"x": 50.0, "y": 16.0, "w": 100.0, "h": 48.0}
+
+    assert raw[2]["type"] == "button"
+    assert raw[2]["bounds"] == {"x": 200.0, "y": 320.0, "w": 200.0, "h": 80.0}
+
+
+def test_parse_screentag_empty_returns_none():
+    assert parse_screentag_to_raw_elements("no tags here", 1000, 800) is None
+
+
+def test_infer_elements_with_mocked_screenvlm(tmp_path):
+    img_path = tmp_path / "screen.png"
+    Image.new("RGB", (1000, 800), color="white").save(img_path)
+
+    class MockScreenVLM(ScreenVLMInference):
+        def load_model(self):
+            self.model = object()
+
+        def generate_response(self, pil_image, prompt_text=""):
+            return (
+                "<screentag>"
+                "<search_field><loc_50><loc_100><loc_250><loc_130></search_field>"
+                "<utility_button><loc_260><loc_100><loc_310><loc_130>Go</utility_button>"
+                "</screentag>"
+            )
+
+    res = infer_elements(str(img_path), vlm_engine=MockScreenVLM(device="cpu"))
+    assert res.status == "success"
+    assert res.error_message is None
+    assert len(res.elements) == 2
+    assert res.elements[0].type == "input"
+    assert res.elements[0].bounds.x == 100.0
+    assert res.elements[0].bounds.w == 400.0
+    assert res.elements[1].type == "button"
+
+
+def test_resolve_cuda_dtype_falls_back_to_float16():
+    class _TorchNoBF16:
+        bfloat16 = "bf16"
+        float16 = "fp16"
+
+        class cuda:
+            @staticmethod
+            def is_available():
+                return True
+
+            @staticmethod
+            def is_bf16_supported():
+                return False
+
+    class _TorchBF16(_TorchNoBF16):
+        class cuda:
+            @staticmethod
+            def is_available():
+                return True
+
+            @staticmethod
+            def is_bf16_supported():
+                return True
+
+    assert _resolve_cuda_dtype(_TorchNoBF16) == "fp16"
+    assert _resolve_cuda_dtype(_TorchBF16) == "bf16"
+
+
+def test_screenvlm_rejects_remote_mode():
+    with pytest.raises(ValueError, match="RemoteQwen2VLInference"):
+        ScreenVLMInference(device="cpu", use_remote=True)
+
+
+def test_infer_elements_routes_remote_flag_to_qwen(monkeypatch, tmp_path):
+    img_path = tmp_path / "screen.png"
+    Image.new("RGB", (500, 400), color="white").save(img_path)
+
+    captured = {}
+
+    class _DummyRemoteQwen(Qwen2VLInference):
+        def __init__(self, *args, **kwargs):
+            kwargs.setdefault("use_remote", True)
+            super().__init__(*args, **kwargs)
+            captured["used_qwen"] = True
+
+        def load_model(self):
+            return None
+
+        def generate_response(self, pil_image, prompt_text):
+            return '[{"id":"elem_0","type":"button","bounds":{"x":10,"y":10,"w":80,"h":30}}]'
+
+    monkeypatch.setattr("src.vision.stage2a_vlm.STAGE2A_REMOTE_ENABLED", True)
+    monkeypatch.setattr("src.vision.stage2a_vlm.Qwen2VLInference", _DummyRemoteQwen)
+
+    res = infer_elements(str(img_path))
+    assert captured.get("used_qwen") is True
+    assert res.status == "success"
+    assert len(res.elements) == 1
+    assert res.elements[0].type == "button"
