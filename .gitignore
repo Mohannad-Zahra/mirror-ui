@@ -22,3 +22,5 @@ env/
 
 # RAG index build artifact (configs.config.RAG_PERSIST_DIR)
 data/
+data/rico/images/
+data/rico/manifest.json

@@ -27,4 +27,8 @@ Harness implemented in `src/evaluation/stage2a_iou.py` (Hungarian-matched IoU wi
 
 * **Offline Prediction Contract Check (`tests/fixtures/cards_page_vlm.json`):** `mean_iou = 1.0`, `f1_at_50 = 1.0` across 6 UIR classes (`button`, `container`, `image`, `navbar`, `section`, `text_block`).
 * **VLM Selection & ScreenParse v2 Evaluation (`ISSUE-027`):** See [vlm_selection_and_finetuning.md](vlm_selection_and_finetuning.md) for the held-out 150-image `Qwen2-VL-7B` checkpoint-1400 metrics (`F1@0.50 = 0.3233`, `Matched mIoU = 0.7198`, `JSON validity = 87.33%`) and `docling-project/ScreenVLM` published ScreenParse benchmarks (`PageIoU = 0.606`, `Label PageIoU = 0.197`, `mAP@50 = 0.303`).
-* **Full 100-Sample Paired RICO Screenshot Run:** Pending paired RICO `.png`/`.jpg` screenshot assets alongside `data/rico/semantic_annotations/` (`python -m src.evaluation.stage2a_iou --rico-dir data/rico/semantic_annotations --images-dir <rico_images_dir> --samples 100`).
+* **Full 100-Sample Paired RICO Screenshot Run:** Reproducible 2-step workflow (requires paired screenshot download + GPU/VLM inference):
+  ```bash
+  python -m src.evaluation.fetch_rico_pairs --limit 100
+  python -m src.evaluation.stage2a_iou --manifest data/rico/manifest.json --samples 100 --out eval_results/stage2a_iou.json --md-out eval_results/stage2a_iou.md
+  ```

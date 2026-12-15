@@ -572,6 +572,15 @@ def _is_screentag_engine(vlm_engine: Any) -> bool:
     return "screenvlm" in model_name
 
 
+def create_default_vlm_engine() -> Any:
+    """Instantiate the default Stage 2A VLM engine based on config."""
+    if STAGE2A_REMOTE_ENABLED:
+        return Qwen2VLInference(use_remote=True)
+    if "screenvlm" in DEFAULT_MODEL_NAME.lower():
+        return ScreenVLMInference()
+    return Qwen2VLInference()
+
+
 def infer_elements(
     normalized_image_path: str,
     vlm_engine: Optional[Any] = None,
@@ -594,12 +603,7 @@ def infer_elements(
 
     # Initialize default model if not passed in
     if vlm_engine is None:
-        if STAGE2A_REMOTE_ENABLED:
-            vlm_engine = Qwen2VLInference(use_remote=True)
-        elif "screenvlm" in DEFAULT_MODEL_NAME.lower():
-            vlm_engine = ScreenVLMInference()
-        else:
-            vlm_engine = Qwen2VLInference()
+        vlm_engine = create_default_vlm_engine()
     vlm_engine.load_model()
 
     use_screentag = _is_screentag_engine(vlm_engine)

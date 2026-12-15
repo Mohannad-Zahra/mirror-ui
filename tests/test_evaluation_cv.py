@@ -8,11 +8,14 @@ from PIL import Image
 
 from configs.config import UI_TYPE_VOCABULARY
 from src.common.types import BoundingBox
+from src.evaluation.fetch_rico_pairs import fetch_rico_pairs
 from src.evaluation.hierarchy_ted import evaluate_hierarchy_ted
 from src.evaluation.stage2a_iou import (
+    _load_samples_and_predictions,
     evaluate_stage2a_iou,
     match_predictions_to_gt,
     normalize_rico_type,
+    render_stage2a_iou_markdown,
 )
 
 
@@ -114,3 +117,109 @@ def test_evaluate_hierarchy_ted_on_fixture_and_missing_dir(tmp_path):
 
     with pytest.raises(ValueError, match="No valid RICO JSON samples"):
         evaluate_hierarchy_ted(tmp_path, samples=10)
+
+
+def test_evaluate_stage2a_iou_reuses_single_default_vlm_engine(tmp_path, monkeypatch):
+    ann = {
+        "bounds": [0, 0, 500, 400],
+        "componentLabel": "Drawer",
+        "children": [
+            {"bounds": [10, 10, 110, 50], "componentLabel": "Text Button", "children": []},
+        ],
+    }
+    samples = []
+    for idx in range(2):
+        ann_path = tmp_path / f"sample_{idx}.json"
+        ann_path.write_text(json.dumps(ann), encoding="utf-8")
+        img_path = tmp_path / f"sample_{idx}.png"
+        Image.new("RGB", (500, 400), color="white").save(img_path)
+        samples.append((f"sample_{idx}", ann_path, img_path))
+
+    created_engines = []
+
+    class _CountingEngine:
+        model_name = "docling-project/ScreenVLM"
+
+        def __init__(self):
+            self.load_calls = 0
+
+        def load_model(self):
+            self.load_calls += 1
+
+        def generate_response(self, pil_image, prompt_text=""):
+            return (
+                "<screentag>"
+                "<sidebar><loc_0><loc_0><loc_500><loc_500></sidebar>"
+                "<button><loc_10><loc_12><loc_110><loc_62>Go</button>"
+                "</screentag>"
+            )
+
+    def _fake_factory():
+        eng = _CountingEngine()
+        created_engines.append(eng)
+        return eng
+
+    monkeypatch.setattr("src.evaluation.stage2a_iou.create_default_vlm_engine", _fake_factory)
+    report = evaluate_stage2a_iou(samples)
+    assert report["sample_count"] == 2
+    assert len(created_engines) == 1
+    assert report["mean_iou"] > 0.9
+
+
+def test_fetch_rico_pairs_manifest_and_markdown_render(tmp_path):
+    rows = [
+        {
+            "image": Image.new("RGB", (1440, 2560), color="white"),
+            "ui_hierarchy": json.dumps(
+                {
+                    "bounds": [0, 0, 1440, 2560],
+                    "componentLabel": "Group",
+                    "children": [
+                        {"bounds": [10, 10, 400, 120], "componentLabel": "Text Button", "children": []}
+                    ],
+                }
+            ),
+        },
+        {
+            "image": Image.new("RGB", (1440, 2560), color="black"),
+            "ui_hierarchy": {
+                "bounds": [0, 0, 1440, 2560],
+                "componentLabel": "Card",
+                "children": [
+                    {"bounds": [20, 20, 500, 200], "componentLabel": "Text", "children": []}
+                ],
+            },
+        },
+    ]
+    out_dir = tmp_path / "rico"
+    manifest = fetch_rico_pairs(out_dir=out_dir, limit=2, rows=rows)
+    assert len(manifest) == 2
+    manifest_path = out_dir / "manifest.json"
+    assert manifest_path.exists()
+
+    loaded_samples, preds = _load_samples_and_predictions(
+        rico_dir=None,
+        images_dir=None,
+        manifest=manifest_path,
+        predictions_path=None,
+        limit=10,
+    )
+    assert preds is None
+    assert len(loaded_samples) == 2
+    assert loaded_samples[0][0] == "0000"
+    assert loaded_samples[0][2].exists()
+
+    md = render_stage2a_iou_markdown(
+        {
+            "sample_count": 2,
+            "failed_inference_count": 0,
+            "mean_iou": 0.75,
+            "precision_at_50": 0.8,
+            "recall_at_50": 0.7,
+            "f1_at_50": 0.7467,
+            "per_type_iou": {"button": 0.85, "text_block": 0.65},
+        }
+    )
+    assert "# Stage 2A Element Detection IoU Report" in md
+    assert "| Mean IoU | 0.7500 |" in md
+    assert "| `button` | 0.8500 |" in md
