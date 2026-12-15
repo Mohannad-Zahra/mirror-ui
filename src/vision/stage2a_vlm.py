@@ -514,16 +514,20 @@ class ScreenVLMInference:
             return
 
         import torch
-        from transformers import AutoProcessor, AutoModelForVision2Seq
+        from transformers import AutoProcessor
+        try:
+            from transformers import AutoModelForImageTextToText as _AutoVLMModel
+        except ImportError:
+            from transformers import AutoModelForVision2Seq as _AutoVLMModel
 
         print(f"Loading ScreenVLM model: '{self.model_name}' (device={self.device})...")
         self.processor = AutoProcessor.from_pretrained(self.model_name)
 
         dtype = _resolve_cuda_dtype(torch) if self.device == "cuda" else torch.float32
-        self.model = AutoModelForVision2Seq.from_pretrained(
+        self.model = _AutoVLMModel.from_pretrained(
             self.model_name,
             torch_dtype=dtype,
-            _attn_implementation="sdpa",
+            attn_implementation="sdpa",
         ).to(self.device)
         self.model.eval()
         print("ScreenVLM model loaded successfully.")

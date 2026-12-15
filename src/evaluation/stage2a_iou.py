@@ -196,6 +196,36 @@ def _parse_prediction_list(items: Sequence[Mapping[str, Any]]) -> List[Tuple[str
     return out
 
 
+def _scale_pred_boxes_to_norm(
+    pred_boxes: List[Tuple[str, BoundingBox]],
+    image_path: Path,
+    res: Any,
+    norm_size: Tuple[int, int],
+) -> List[Tuple[str, BoundingBox]]:
+    if not pred_boxes or norm_size[0] <= 0 or norm_size[1] <= 0:
+        return pred_boxes
+    raw_size = getattr(res, "image_size", None)
+    if (
+        not isinstance(raw_size, (tuple, list))
+        or len(raw_size) != 2
+        or raw_size[0] <= 0
+        or raw_size[1] <= 0
+    ):
+        from PIL import Image
+
+        with Image.open(image_path) as im:
+            raw_size = im.size
+    raw_w, raw_h = float(raw_size[0]), float(raw_size[1])
+    norm_w, norm_h = float(norm_size[0]), float(norm_size[1])
+    if raw_w <= 0 or raw_h <= 0 or (int(round(raw_w)), int(round(raw_h))) == (int(norm_w), int(norm_h)):
+        return pred_boxes
+    sx, sy = norm_w / raw_w, norm_h / raw_h
+    return [
+        (t, BoundingBox(b.x * sx, b.y * sy, b.w * sx, b.h * sy))
+        for t, b in pred_boxes
+    ]
+
+
 def evaluate_stage2a_iou(
     samples: Sequence[Tuple[str, Path, Optional[Path]]],
     predictions_by_id: Optional[Mapping[str, Sequence[Mapping[str, Any]]]] = None,
@@ -217,7 +247,7 @@ def evaluate_stage2a_iou(
         loaded = _load_gt_from_annotation(ann_path)
         if loaded is None:
             continue
-        gt_boxes, _ = loaded
+        gt_boxes, norm_size = loaded
 
         pred_boxes: List[Tuple[str, BoundingBox]] = []
         if predictions_by_id is not None:
@@ -229,7 +259,12 @@ def evaluate_stage2a_iou(
             res = infer_elements(str(image_path), vlm_engine=engine)
             if res.status != "success":
                 failed_samples += 1
-            pred_boxes = [(el.type, el.bounds) for el in res.elements]
+            pred_boxes = _scale_pred_boxes_to_norm(
+                [(el.type, el.bounds) for el in res.elements],
+                image_path,
+                res,
+                norm_size,
+            )
         else:
             continue
 
