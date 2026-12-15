@@ -60,11 +60,15 @@ mirror-ui/
 ├── configs/
 │   └── config.py                           # Central constants: models, thresholds, vocabularies (synced with the UIR schema)
 ├── docs/
-│   ├── Project Vision/                     # Unified spec (source of truth) + architecture diagram
+│   ├── Project Vision/                     # Unified spec (source of truth)
+│   ├── architecture/                       # Architecture diagram, structural signature, and codegen stage specs
+│   ├── benchmarks/                         # Benchmark scripts and results
+│   ├── calibration/                        # Calibration scripts and artifacts
+│   ├── evaluation/                         # Evaluation results, calibration reports, and test assets
+│   ├── guides/                             # Serving profiles and observability guides
+│   ├── planning/                           # Approved GitHub Issues Backlog
 │   ├── schemas/                            # Frozen UIR v1.0.0 JSON schema + login_form example
-│   ├── structural_signature_spec.md        # DFS structural signature spec
-│   ├── README.md                           # Documentation overview
-│   └── github_issues_backlog.md            # Approved GitHub Issues Backlog
+│   └── README.md                           # Documentation overview
 ├── notebooks/
 │   └── qwen2_vl_finetuning_kaggle.ipynb    # Kaggle notebook for QLoRA fine-tuning on UI datasets
 ├── src/

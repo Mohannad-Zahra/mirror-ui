@@ -2,7 +2,7 @@
 Tests for src.common.structural_signature (ISSUE-002).
 
 The worked examples here are mirrored verbatim in
-docs/structural_signature_spec.md section 6.
+docs/architecture/structural_signature_spec.md section 6.
 """
 
 import json

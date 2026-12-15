@@ -2,7 +2,7 @@
 Stage 6: Pattern / Subtree Detection (ISSUE-020 & ISSUE-021).
 
 Identifies repeated sibling subtrees in linear O(n) time using the frozen
-structural signature format from ``docs/structural_signature_spec.md`` and
+structural signature format from ``docs/architecture/structural_signature_spec.md`` and
 annotates ``repeated_pattern`` with ``instance_count``,
 ``suggested_component_name``, and ``variable_props``.
 """

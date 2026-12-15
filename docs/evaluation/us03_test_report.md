@@ -24,7 +24,7 @@ Dataset: Hugging Face `creative-graphic-design/Rico` (`ui-screenshots-and-hierar
 
 ## 3. Test 1 — `cards_page.png` (Stubbed VLM + OCR — Expected UIR)
 
-Source generator: [`tests/fixtures/make_cards_fixture.py`](../tests/fixtures/make_cards_fixture.py) (`1600×1000`, `resize_ratio = 0.8`).
+Source generator: [`tests/fixtures/make_cards_fixture.py`](../../tests/fixtures/make_cards_fixture.py) (`1600×1000`, `resize_ratio = 0.8`).
 
 | Input Image | Expected Debug Overlay (`1600×1000`) |
 |---|---|
@@ -93,7 +93,7 @@ Source generator: [`tests/fixtures/make_cards_fixture.py`](../tests/fixtures/mak
 }
 ```
 
-### Expected Login-Page UIR Structure (Reference: [`docs/schemas/examples/login_form/ui_tree.json`](schemas/examples/login_form/ui_tree.json))
+### Expected Login-Page UIR Structure (Reference: [`docs/schemas/examples/login_form/ui_tree.json`](../schemas/examples/login_form/ui_tree.json))
 
 With fine-tuned Stage 2A + local PaddleOCR enabled, the full expected hierarchy additionally captures:
 - Top `header` / `navbar` (`MirrorUI` + `Sign up` link)

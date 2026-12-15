@@ -1,7 +1,7 @@
 """
 Structural signature computation (ISSUE-002).
 
-Normative implementation of docs/structural_signature_spec.md. Shared by
+Normative implementation of docs/architecture/structural_signature_spec.md. Shared by
 Pipeline 1 (Stage 6 pattern detection) and Pipeline 2 (SubtreeHashTool) so that
 `repeated_pattern` flags never disagree.
 """

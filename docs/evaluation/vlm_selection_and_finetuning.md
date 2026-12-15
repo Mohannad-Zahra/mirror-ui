@@ -1,13 +1,13 @@
 # Stage 2A VLM Selection & Fine-Tuning Comparison (`ISSUE-027`)
 
-This document explains the `Qwen2-VL-7B` fine-tuning experiment in [notebooks/VLN Fine Tuning.ipynb](../notebooks/VLN%20Fine%20Tuning.ipynb), why `docling-project/ScreenVLM` was selected as the default Stage 2A UI element detector, and how both models compare across accuracy, output reliability, and footprint.
+This document explains the `Qwen2-VL-7B` fine-tuning experiment in [notebooks/VLN Fine Tuning.ipynb](../../notebooks/VLN%20Fine%20Tuning.ipynb), why `docling-project/ScreenVLM` was selected as the default Stage 2A UI element detector, and how both models compare across accuracy, output reliability, and footprint.
 
 ---
 
 ## 1. Qwen2-VL-7B Fine-Tuning Run (`VLN Fine Tuning.ipynb`)
 
 ### Setup & Variance from `ISSUE-027` Spec
-* While [notebooks/qwen2_vl_finetuning_kaggle.ipynb](../notebooks/qwen2_vl_finetuning_kaggle.ipynb) provides the lightweight 4-bit QLoRA (`r=16, lora_alpha=32`) template for Kaggle T4 GPUs, [notebooks/VLN Fine Tuning.ipynb](../notebooks/VLN%20Fine%20Tuning.ipynb) scaled up training to an **NVIDIA A100-SXM4-80GB** in native **BF16** (avoiding 4-bit quantization loss) with:
+* While [notebooks/qwen2_vl_finetuning_kaggle.ipynb](../../notebooks/qwen2_vl_finetuning_kaggle.ipynb) provides the lightweight 4-bit QLoRA (`r=16, lora_alpha=32`) template for Kaggle T4 GPUs, [notebooks/VLN Fine Tuning.ipynb](../../notebooks/VLN%20Fine%20Tuning.ipynb) scaled up training to an **NVIDIA A100-SXM4-80GB** in native **BF16** (avoiding 4-bit quantization loss) with:
   * **Model:** `Qwen/Qwen2-VL-7B-Instruct` (`8,539,532,288` total params)
   * **Adaptation:** Multimodal LoRA (`r=64, lora_alpha=128, dropout=0.05`) across LLM projections (`q_proj`, `k_proj`, `v_proj`, `o_proj`, `gate_proj`, `up_proj`, `down_proj`) + Vision Encoder (`qkv`, `proj`, `fc1`, `fc2`) + full `visual.merger` (`248,156,672` trainable params / `2.9060%`).
   * **Dataset:** `11,838` train / `500` validation screenshots streamed from `docling-project/screenparse` (`main`, ScreenParse v2), sorted in top-to-bottom, left-to-right reading order, filtered to `MAX_TARGET_TOKENS = 3500`, `MIN_PIXELS = 256*28*28`, `MAX_PIXELS = 1280*28*28`.
