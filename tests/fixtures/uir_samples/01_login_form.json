@@ -1,0 +1,160 @@
+{
+  "schema_version": "1.0.0",
+  "modality": "screenshot",
+  "image_dimensions": {
+    "width": 1280,
+    "height": 800
+  },
+  "root": {
+    "id": "root",
+    "type": "container",
+    "bounds": {
+      "x": 0.0,
+      "y": 0.0,
+      "w": 1280.0,
+      "h": 800.0
+    },
+    "text": null,
+    "child_text_nodes": [],
+    "style_hints": {
+      "background": null,
+      "border": null,
+      "rounded": null,
+      "shadow": null
+    },
+    "direction": "column",
+    "gap": "medium",
+    "align": "start",
+    "justify": "start",
+    "parent_id": null,
+    "repeated_pattern": null,
+    "children": [
+      {
+        "id": "main_section",
+        "type": "form",
+        "bounds": {
+          "x": 24.0,
+          "y": 24.0,
+          "w": 800.0,
+          "h": 420.0
+        },
+        "text": null,
+        "child_text_nodes": [],
+        "style_hints": {
+          "background": null,
+          "border": null,
+          "rounded": null,
+          "shadow": null
+        },
+        "direction": "column",
+        "gap": "medium",
+        "align": "start",
+        "justify": "start",
+        "parent_id": "root",
+        "repeated_pattern": null,
+        "children": [
+          {
+            "id": "heading_0",
+            "type": "text_block",
+            "bounds": {
+              "x": 40.0,
+              "y": 24.0,
+              "w": 300.0,
+              "h": 32.0
+            },
+            "text": "Sign In",
+            "child_text_nodes": [],
+            "style_hints": {
+              "background": null,
+              "border": null,
+              "rounded": null,
+              "shadow": null
+            },
+            "direction": "none",
+            "gap": "none",
+            "align": "start",
+            "justify": "start",
+            "parent_id": "main_section",
+            "repeated_pattern": null,
+            "children": []
+          },
+          {
+            "id": "item_0",
+            "type": "input",
+            "bounds": {
+              "x": 40.0,
+              "y": 76.0,
+              "w": 280.0,
+              "h": 40.0
+            },
+            "text": "Email",
+            "child_text_nodes": [],
+            "style_hints": {
+              "background": null,
+              "border": null,
+              "rounded": null,
+              "shadow": null
+            },
+            "direction": "none",
+            "gap": "none",
+            "align": "start",
+            "justify": "start",
+            "parent_id": "main_section",
+            "repeated_pattern": null,
+            "children": []
+          },
+          {
+            "id": "item_1",
+            "type": "input",
+            "bounds": {
+              "x": 40.0,
+              "y": 132.0,
+              "w": 280.0,
+              "h": 40.0
+            },
+            "text": "Password",
+            "child_text_nodes": [],
+            "style_hints": {
+              "background": null,
+              "border": null,
+              "rounded": null,
+              "shadow": null
+            },
+            "direction": "none",
+            "gap": "none",
+            "align": "start",
+            "justify": "start",
+            "parent_id": "main_section",
+            "repeated_pattern": null,
+            "children": []
+          },
+          {
+            "id": "item_2",
+            "type": "button",
+            "bounds": {
+              "x": 40.0,
+              "y": 188.0,
+              "w": 280.0,
+              "h": 40.0
+            },
+            "text": "Sign In",
+            "child_text_nodes": [],
+            "style_hints": {
+              "background": null,
+              "border": null,
+              "rounded": null,
+              "shadow": null
+            },
+            "direction": "none",
+            "gap": "none",
+            "align": "start",
+            "justify": "start",
+            "parent_id": "main_section",
+            "repeated_pattern": null,
+            "children": []
+          }
+        ]
+      }
+    ]
+  }
+}

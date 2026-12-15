@@ -1,0 +1,151 @@
+"""Tests for Person 2 Evaluation (ISSUE-045), Gate 1 (ISSUE-049), and Gate 2 (ISSUE-050)."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from configs.profiles import BENCHMARK_MODEL_HEAVY, BENCHMARK_MODEL_LIGHT
+from src.codegen.ingestion import ingest_ui_tree
+from src.codegen.rag.embeddings import get_embedder
+from src.evaluation._pipeline2_helper import evaluate_one_uir
+from src.evaluation.gate1_embeddings import (
+    apply_gate1_decision,
+    compute_retrieval_metrics,
+    run_gate1,
+)
+from src.evaluation.gate2_model_routing import (
+    build_gate2_arm_config,
+    run_gate2_ablation,
+)
+from src.evaluation.person2_eval import run_person2_eval
+
+UIR_SAMPLES_DIR = Path(__file__).parent / "fixtures" / "uir_samples"
+RAG_QUERIES_PATH = Path(__file__).parent / "fixtures" / "rag_benchmark_queries.json"
+
+
+def test_all_20_uir_samples_exist_and_validate_against_schema():
+    files = sorted(UIR_SAMPLES_DIR.glob("*.json"))
+    assert len(files) == 20
+    for f in files:
+        doc = ingest_ui_tree(str(f))
+        assert doc["schema_version"] == "1.0.0"
+        assert doc["root"]["id"] == "root"
+
+
+def test_embedder_supports_optional_device_without_breaking_cpu_default(monkeypatch):
+    emb_default = get_embedder("qwen3-0.6b")
+    assert emb_default.device == "cpu"
+
+    emb_cuda = get_embedder("qwen3-4b", device="cuda")
+    assert emb_cuda.device == "cuda"
+
+    monkeypatch.setenv("MIRROR_UI_EMBEDDER_DEVICE", "cuda:0")
+    emb_env = get_embedder("qwen3-8b")
+    assert emb_env.device == "cuda:0"
+
+
+async def _fake_babel_validator(paths, cwd=None):
+    errors = {}
+    for rel in paths:
+        src = (Path(cwd) / rel).read_text(encoding="utf-8")
+        if "<<<" in src or "const =" in src:
+            errors[rel] = [{"message": "Unexpected token", "line": 1, "col": 7, "recoverable": False}]
+        else:
+            errors[rel] = []
+    return errors
+
+
+def test_person2_eval_mock_llm_and_syntax_failure_handling(monkeypatch, tmp_path):
+    # Happy path across 3 sample fixtures
+    report = run_person2_eval(
+        UIR_SAMPLES_DIR, mock_llm=True, validator=_fake_babel_validator, limit=3
+    )
+    assert report["sample_count"] == 3
+    assert report["compilation_pass_rate"] == pytest.approx(1.0)
+    assert report["mean_cwssim"] is None
+    assert report["mean_clip_score"] is None
+    assert len(report["sample_results"]) == 3
+
+    # Edge case: broken JSX forces compilation failure without crashing
+    async def _bad_chat(_messages):
+        return "const = ;;; {{{ <<<"
+
+    monkeypatch.setattr(
+        "src.evaluation._pipeline2_helper.build_mock_chat_for_role",
+        lambda: (lambda _role: _bad_chat),
+    )
+    res_fail = evaluate_one_uir(
+        UIR_SAMPLES_DIR / "01_login_form.json",
+        mock_llm=True,
+        use_rag=False,
+        use_loops=False,
+        validator=_fake_babel_validator,
+    )
+    assert res_fail["compiled"] is False
+
+
+def test_gate1_metrics_decision_rule_and_hash_smoke():
+    queries = json.loads(RAG_QUERIES_PATH.read_text(encoding="utf-8"))
+    assert len(queries) == 30
+
+    metrics = compute_retrieval_metrics(
+        [{"expected_ids": ["a"]}, {"expected_ids": ["b"]}],
+        [["x", "a", "y"], ["z", "w", "q"]],
+    )
+    assert metrics["recall_at_3"] == pytest.approx(0.5)
+    assert metrics["mrr"] == pytest.approx(0.25)
+
+    # Pending when 8B missing
+    pending = apply_gate1_decision([{"embedder": "qwen3-0.6b", "recall_at_3": 0.90}])
+    assert pending["status"] == "pending_remote_gpu_arms"
+
+    # <= 3% gap keeps 0.6B
+    keep_06 = apply_gate1_decision([
+        {"embedder": "qwen3-0.6b", "recall_at_3": 0.88},
+        {"embedder": "qwen3-8b", "recall_at_3": 0.91},
+    ])
+    assert keep_06["status"] == "decided"
+    assert keep_06["selected_default"] == "qwen3-0.6b"
+
+    # > 3% gap promotes 4B for benchmark
+    promote_4b = apply_gate1_decision([
+        {"embedder": "qwen3-0.6b", "recall_at_3": 0.80},
+        {"embedder": "qwen3-8b", "recall_at_3": 0.90},
+    ])
+    assert promote_4b["status"] == "decided"
+    assert "qwen3-4b" in promote_4b["selected_default"]
+
+    # Smoke run with HashEmbedder across all 30 queries
+    smoke = run_gate1(RAG_QUERIES_PATH, embedders=("hash",))
+    assert smoke["query_count"] == 30
+    assert len(smoke["arms"]) == 1
+    assert smoke["arms"][0]["embedder"] == "hash"
+
+
+def test_gate2_arm_configs_and_mock_ablation():
+    arm_a = build_gate2_arm_config("A")
+    assert arm_a["use_rag"] is False and arm_a["use_loops"] is False
+
+    arm_b = build_gate2_arm_config("B")
+    assert arm_b["profile"].name == "laptop"
+    assert arm_b["use_rag"] is True and arm_b["use_loops"] is True
+
+    arm_c = build_gate2_arm_config("C")
+    assert arm_c["profile"].route("component_naming").model == BENCHMARK_MODEL_HEAVY
+    assert arm_c["profile"].route("codegen_leaf").model == BENCHMARK_MODEL_HEAVY
+
+    arm_d = build_gate2_arm_config("D")
+    assert arm_d["profile"].name == "benchmark"
+    assert arm_d["profile"].route("component_naming").model == BENCHMARK_MODEL_LIGHT
+    assert arm_d["profile"].route("codegen_shell").model == BENCHMARK_MODEL_HEAVY
+
+    ablation = run_gate2_ablation(
+        UIR_SAMPLES_DIR,
+        arms=("A", "B", "C", "D"),
+        mock_llm=True,
+        validator=_fake_babel_validator,
+        limit=2,
+    )
+    assert len(ablation["arms"]) == 4
+    assert all(a["compilation_pass_rate"] == pytest.approx(1.0) for a in ablation["arms"])
