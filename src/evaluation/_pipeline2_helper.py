@@ -264,6 +264,7 @@ async def evaluate_one_uir_async(
         "validation_status": validation_status,
         "files_generated": len(files),
         "generation_failures": len(gen_res.failures),
+        "generation_errors": dict(gen_res.failures),
         "ssim": ssim_score,
         "cw_ssim": cw_ssim_score,
         "element_match": element_match_score,
