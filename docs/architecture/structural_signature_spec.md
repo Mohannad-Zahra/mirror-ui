@@ -4,10 +4,10 @@
 |---|---|
 | **Status** | Draft – awaiting sign-off (Member 5, Member 3) |
 | **Spec version** | 1.0.0 (applies to UIR v1.0.0) |
-| **Tracking** | US-01 (#54) · ISSUE-002 (#2) · UQ-02 in [`MIRROR_UI_UNIFIED_SPEC.md`](Project%20Vision/MIRROR_UI_UNIFIED_SPEC.md) |
+| **Tracking** | US-01 (#54) · ISSUE-002 (#2) · UQ-02 in [`MIRROR_UI_UNIFIED_SPEC.md`](../Project%20Vision/MIRROR_UI_UNIFIED_SPEC.md) |
 | **Audience** | Pipeline 1 (Stage 6 pattern detection), Pipeline 2 (`SubtreeHashTool`), reviewers |
-| **Reference implementation** | [`src/common/structural_signature.py`](../src/common/structural_signature.py) |
-| **Test vectors** | [`tests/fixtures/structural_signature_vectors.json`](../tests/fixtures/structural_signature_vectors.json), [`tests/test_structural_signature.py`](../tests/test_structural_signature.py) |
+| **Reference implementation** | [`src/common/structural_signature.py`](../../src/common/structural_signature.py) |
+| **Test vectors** | [`tests/fixtures/structural_signature_vectors.json`](../../tests/fixtures/structural_signature_vectors.json), [`tests/test_structural_signature.py`](../../tests/test_structural_signature.py) |
 
 ## 1. Summary
 
@@ -21,7 +21,7 @@ Stage 6 sets `repeated_pattern` flags; `SubtreeHashTool` independently recompute
 
 The key words "MUST", "MUST NOT", "SHOULD", "SHOULD NOT" and "MAY" are to be interpreted as described in BCP 14 ([RFC 2119](https://www.rfc-editor.org/rfc/rfc2119), [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)) when, and only when, they appear in all capitals.
 
-**Terms.** *Node*: a `UIRNode` per [`ui_tree.schema.json`](schemas/ui_tree.schema.json). *Type label*: the node's `type`, one of the 26 vocabulary values. *Siblings*: nodes with the same `parent_id`.
+**Terms.** *Node*: a `UIRNode` per [`ui_tree.schema.json`](../schemas/ui_tree.schema.json). *Type label*: the node's `type`, one of the 26 vocabulary values. *Siblings*: nodes with the same `parent_id`.
 
 ## 4. Definition (normative)
 
@@ -62,7 +62,7 @@ The function does **not** validate `type` against the 26-type vocabulary; schema
 
 ## 6. Worked example: login page (normative test vector)
 
-Source: [`schemas/examples/login_form/ui_tree.json`](schemas/examples/login_form/ui_tree.json). Containment (types only):
+Source: [`schemas/examples/login_form/ui_tree.json`](../schemas/examples/login_form/ui_tree.json). Containment (types only):
 
 ```
 container (root_page)
@@ -133,7 +133,7 @@ These five structures are defined by this spec as representative examples (the e
 
 ## 9. Conformance
 
-An implementation conforms if it returns exactly the `expected` strings for every vector in [`structural_signature_vectors.json`](../tests/fixtures/structural_signature_vectors.json) (including the login-page nodes) and raises `ValueError` for the invalid inputs in §4.1. Both pipelines SHOULD import `compute_signature` from `src.common.structural_signature` rather than re-implement it; `SubtreeHashTool` MUST pass the same vectors if it does.
+An implementation conforms if it returns exactly the `expected` strings for every vector in [`structural_signature_vectors.json`](../../tests/fixtures/structural_signature_vectors.json) (including the login-page nodes) and raises `ValueError` for the invalid inputs in §4.1. Both pipelines SHOULD import `compute_signature` from `src.common.structural_signature` rather than re-implement it; `SubtreeHashTool` MUST pass the same vectors if it does.
 
 ## 10. Versioning & change policy
 

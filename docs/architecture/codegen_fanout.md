@@ -131,4 +131,4 @@ instead, which is what the tests use for the error path.
 - No retries: a retry policy belongs with the repair loop, so failures are surfaced, not hidden.
 - RAG retrieval runs in a worker thread (`asyncio.to_thread`): embedding a query is synchronous and
   would otherwise stall the sibling calls in the same wave.
-- `naming.py` still bypasses the router (known gap, see `docs/serving_profiles.md`).
+- `naming.py` still bypasses the router (known gap, see `docs/guides/serving_profiles.md`).

@@ -171,4 +171,4 @@ step. Wiring it through `LLMRouter` is a follow-up (ISSUE-029 follow-up), not pa
 | `--profile laptop` completes a mock single-component pass on 4 GB without OOM | ⏳ needs hardware | `--check`, then a single `codegen_leaf` call on the login-form example |
 | `--profile benchmark` answers within 30 s on Kaggle T4/P100 | ⏳ needs hardware | `--check` with timing printed per role |
 | Code agents emit zero `tool_calls`; structured agents pass schema validation | ✅ implemented + unit-tested | `pytest tests/test_serving_profiles.py -q` |
-| `docs/serving_profiles.md` documents commands, hardware, routing, parser constraints | ✅ this document | — |
+| `docs/guides/serving_profiles.md` documents commands, hardware, routing, parser constraints | ✅ this document | — |

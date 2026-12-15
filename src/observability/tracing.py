@@ -21,7 +21,7 @@ What is recorded, per span: `name`, `start_ns`, `end_ns`, `latency_ms`, `status`
 seven names in the issue's acceptance criteria — `ComponentizationAgent` and `CodeGenAgent` — do not
 exist as classes in this codebase (componentization is a function, and the code generator is
 `CodeGenFanOutAgent`), so the spans carry the stage name *and* the real symbol in `component=`;
-`docs/observability.md` says so in one line, because a trace that quietly renames things is worse than
+`docs/guides/observability.md` says so in one line, because a trace that quietly renames things is worse than
 one that explains them.
 """
 

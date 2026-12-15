@@ -1,6 +1,6 @@
 {
   "spec_version": "1.0.0",
-  "description": "Shared test vectors for docs/structural_signature_spec.md. Pipelines 1 and 2 MUST both reproduce `expected`.",
+  "description": "Shared test vectors for docs/architecture/structural_signature_spec.md. Pipelines 1 and 2 MUST both reproduce `expected`.",
   "vectors": [
     {"name": "leaf", "tree": ["button"], "expected": "button"},
     {"name": "empty_container", "tree": ["container"], "expected": "container"},

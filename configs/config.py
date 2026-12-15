@@ -134,7 +134,7 @@ RAG_COLLECTION = "ui_patterns"
 # Persisted index location, relative to the repository root (gitignored build artifact).
 RAG_PERSIST_DIR = "data/rag/chroma"
 # Hits returned per retrieval stage.
-# 3 matches the retrieval contract in docs/github_issues_backlog.md (ISSUE-031:
+# 3 matches the retrieval contract in docs/planning/github_issues_backlog.md (ISSUE-031:
 # "top_k=3 returns exactly 3 results") and the default of rag_retrieval_tool().
 # Benchmark Gate 1 (ISSUE-049) may tune it later.
 RAG_TOP_K = 3

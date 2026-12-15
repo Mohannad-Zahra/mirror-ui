@@ -1,4 +1,4 @@
-"""ISSUE-044: OpenTelemetry tracing for the pipeline (`docs/observability.md`)."""
+"""ISSUE-044: OpenTelemetry tracing for the pipeline (`docs/guides/observability.md`)."""
 
 from src.observability.tracing import (DEFAULT_TRACE_FILE, REQUIRED_SPAN_NAMES, TRACE_ENV,
                                        JsonFileSpanExporter, configure, configure_from_env, enabled,

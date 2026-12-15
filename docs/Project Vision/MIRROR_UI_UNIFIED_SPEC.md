@@ -3,7 +3,7 @@
 > **Project:** Mirror-UI (Raw UI Image → Intermediate UI Representation → Verified React + Tailwind Application)  
 > **Repository:** `Mohannad-Zahra/mirror-ui` (Team Size: 5 members across CV & Multi-Agent CodeGen tracks)  
 > **Document Version:** 2.0 (Unified & Reconciled Source of Truth)  
-> **Supersedes:** `Detailed Technical Architecture Explanation.pdf`, `person2-multiagent-architecture.md`, `github_issues_backlog.md`  
+> **Supersedes:** `Detailed Technical Architecture Explanation.pdf`, `person2-multiagent-architecture.md`, `docs/planning/github_issues_backlog.md`  
 
 ---
 
@@ -64,7 +64,7 @@ $$\text{User Story Progress (\%)} = \frac{\text{Checked Child Issues in Story Ta
 
 ## 2. End-to-End Technical Architecture
 
-![Mirror-UI End-to-End Architecture](./mirror_ui_architecture.svg)
+![Mirror-UI End-to-End Architecture](../architecture/mirror_ui_architecture.svg)
 
 ### 2.1 Architecture Philosophy (Reconciled Decisions)
 This specification reconciles earlier planning drafts into one authoritative design:
@@ -92,7 +92,7 @@ Pipeline 1 is **feedforward and deterministic at inference time** (no visual sel
 5. **Stages 4–6 — Pure-Python Deterministic Spatial/Layout Parser (No ML):**
    - **Stage 4 (Containment Tree):** Area-sorted parent lookup (`intersection / child_area ≥ 0.8`, calibrated via RICO grid search) + cycle detection and overlapping-sibling resolution.
    - **Stage 5 (Layout Annotation):** Resolution-independent `row`/`column`/`grid` classifier (center-coordinate std-dev relative to element size), RICO-calibrated semantic `gap` (`none` | `small` | `medium` | `large`), `align` (`start` | `center` | `end` | `stretch`), and `justify` (`start` | `center` | `end` | `between`).
-   - **Stage 6 (Pattern Detection):** Linear $O(n)$ DFS structural-signature hashing (`docs/structural_signature_spec.md`) flagging repeated sibling subtrees (`repeated_pattern`).
+   - **Stage 6 (Pattern Detection):** Linear $O(n)$ DFS structural-signature hashing (`docs/architecture/structural_signature_spec.md`) flagging repeated sibling subtrees (`repeated_pattern`).
 6. **Stage 7 — UIR Validation & Serialization:**
    - Hard/soft structural validation, coordinate back-scaling to original input pixel space, debug overlay image export, and serialization to `ui_tree.json`.
 
@@ -158,7 +158,7 @@ Forward architectural choices on embeddings, model sizing, and multimodal retrie
 | ID | Question | Current Decision / Resolution Path | Owner |
 |---|---|---|---|
 | **UQ-01** | Final UIR v1.0.0 schema fields & `modality` field | Freeze in `ISSUE-001` (`ui_tree.schema.json` + login example). | Person 1 & 2 |
-| **UQ-02** | Exact DFS structural signature format | Freeze in `ISSUE-002` (`docs/structural_signature_spec.md`). | Person 1 & 2 |
+| **UQ-02** | Exact DFS structural signature format | Freeze in `ISSUE-002` (`docs/architecture/structural_signature_spec.md`). | Person 1 & 2 |
 | **UQ-03** | Containment threshold final value | Grid search `[0.70, 0.75, 0.80, 0.85, 0.90]` on RICO (`ISSUE-016`). | Person 1 |
 | **UQ-04** | Gap semantic label thresholds | Calibrate on RICO gap distribution (`ISSUE-019`). | Person 1 |
 | **UQ-05** | Visual ensemble composite weights | Calibrate on 20–30 hand-labeled pages (`ISSUE-041` / `ISSUE-045`). | Person 2 |

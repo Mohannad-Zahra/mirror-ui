@@ -2,8 +2,8 @@
 
 The **Intermediate UI Representation (`ui_tree.json`)** is the frozen, framework-agnostic contract between **Pipeline 1 (CV & Spatial Parsing)** and **Pipeline 2 (Google ADK Multi-Agent Code Synthesis)**.
 
-- **Schema File:** [ui_tree.schema.json](file:///b:/Akuma/Uni/mirror-ui/docs/schemas/ui_tree.schema.json) (JSON Schema Draft 2020-12)
-- **Reference Example:** [login_form/ui_tree.json](file:///b:/Akuma/Uni/mirror-ui/docs/schemas/examples/login_form/ui_tree.json)
+- **Schema File:** [ui_tree.schema.json](ui_tree.schema.json) (JSON Schema Draft 2020-12)
+- **Reference Example:** [login_form/ui_tree.json](examples/login_form/ui_tree.json)
 - **Output Filename Convention:** `ui_tree.json`
 - **Coordinate Convention:** **Original input pixel space** (not normalized `[0, 1]` or resized `<=1280px` space), with **top-left origin `(0, 0)`**.
 
