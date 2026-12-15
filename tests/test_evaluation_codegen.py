@@ -327,3 +327,30 @@ def test_pipeline2_helper_passes_valid_render_page_kwargs(monkeypatch, tmp_path)
     assert len(captured_calls) == 1
     assert res["render_error"] is None
     assert res["element_match"] is not None
+
+
+def test_missing_app_entrypoint_counts_as_compilation_failure(monkeypatch, tmp_path):
+    async def _empty_chat(_messages):
+        raise TimeoutError("simulated LLM timeout")
+
+    monkeypatch.setattr(
+        "src.evaluation._pipeline2_helper.build_mock_chat_for_role",
+        lambda: (lambda _role: _empty_chat),
+    )
+    single_dir = tmp_path / "uirs"
+    single_dir.mkdir()
+    (single_dir / "01_login_form.json").write_text(
+        (UIR_SAMPLES_DIR / "01_login_form.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    report = run_person2_eval(
+        single_dir,
+        mock_llm=True,
+        use_rag=False,
+        validator=_fake_babel_validator,
+    )
+    assert report["sample_count"] == 1
+    assert report["compilation_pass_rate"] == pytest.approx(0.0)
+    assert report["sample_results"][0]["compiled"] is False
+    assert report["sample_results"][0]["validation_status"] == "missing_entrypoint"
