@@ -11,7 +11,9 @@ from src.codegen.rag.embeddings import get_embedder
 from src.evaluation._pipeline2_helper import evaluate_one_uir, has_babel_parser
 from src.evaluation.gate1_embeddings import (
     apply_gate1_decision,
+    benchmark_embedder,
     compute_retrieval_metrics,
+    main as gate1_main,
     run_gate1,
 )
 from src.evaluation.gate2_model_routing import (
@@ -185,3 +187,56 @@ def test_person2_eval_live_babel_manifest_and_cwssim_aggregation(monkeypatch, tm
     assert report["mean_cwssim"] == pytest.approx(0.92)
     assert report["mean_lpips"] == pytest.approx(0.75)
     assert report["mean_dreamsim"] == pytest.approx(0.9)
+
+
+def test_gate1_device_env_propagation_and_from_json_merge(monkeypatch, tmp_path):
+    queries = json.loads(RAG_QUERIES_PATH.read_text(encoding="utf-8"))[:3]
+    monkeypatch.setenv("MIRROR_UI_EMBEDDER_DEVICE", "cuda:1")
+
+    seen_devices = []
+
+    class _StubEmbedder:
+        name = "qwen3-0.6b"
+
+        def __init__(self, dev):
+            self.device = dev
+
+        def embed_documents(self, texts):
+            return [[float((i + 1) % 7) for i in range(8)] for _ in texts]
+
+        def embed_query(self, text):
+            return [1.0] * 8
+
+    def _fake_get_embedder(spec, device=None):
+        seen_devices.append((spec, device))
+        return _StubEmbedder(device)
+
+    monkeypatch.setattr("src.evaluation.gate1_embeddings.get_embedder", _fake_get_embedder)
+    arm_res = benchmark_embedder("qwen3-0.6b", queries)
+    assert seen_devices == [("qwen3-0.6b", "cuda:1")]
+    assert arm_res["device"] == "cuda:1"
+
+    cpu_json = tmp_path / "cpu.json"
+    gpu_json = tmp_path / "gpu.json"
+    out_json = tmp_path / "merged.json"
+    md_out = tmp_path / "gate1.md"
+
+    cpu_json.write_text(
+        json.dumps({"arms": [{"embedder": "qwen3-0.6b", "device": "cpu", "query_count": 30, "recall_at_3": 0.9, "mrr": 0.85, "mean_latency_ms": 12.0, "peak_rss_mb": 200.0, "peak_vram_mb": 0.0}]}),
+        encoding="utf-8",
+    )
+    gpu_json.write_text(
+        json.dumps({"arms": [{"embedder": "qwen3-8b", "device": "cuda", "query_count": 30, "recall_at_3": 0.92, "mrr": 0.88, "mean_latency_ms": 20.0, "peak_rss_mb": 400.0, "peak_vram_mb": 16000.0}]}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["gate1_embeddings", "--from-json", str(cpu_json), str(gpu_json), "--out", str(out_json), "--md-out", str(md_out)],
+    )
+    gate1_main()
+    merged = json.loads(out_json.read_text(encoding="utf-8"))
+    assert [a["embedder"] for a in merged["arms"]] == ["qwen3-0.6b", "qwen3-8b"]
+    assert merged["decision"]["status"] == "decided"
+    assert merged["decision"]["selected_default"] == "qwen3-0.6b"
+    assert md_out.exists()
