@@ -13,8 +13,11 @@ from src.vision.remote_vlm import RemoteQwen2VLInference
 from src.vision.stage2a_vlm import (
     build_system_prompt,
     extract_json_from_text,
+    map_screentag_label,
+    parse_screentag_to_raw_elements,
     validate_and_filter_elements,
     Qwen2VLInference,
+    ScreenVLMInference,
     infer_elements,
 )
 from src.vision.stage2b_ocr import (
@@ -73,8 +76,11 @@ __all__ = [
     "preprocess_image",
     "build_system_prompt",
     "extract_json_from_text",
+    "map_screentag_label",
+    "parse_screentag_to_raw_elements",
     "validate_and_filter_elements",
     "Qwen2VLInference",
+    "ScreenVLMInference",
     "RemoteQwen2VLInference",
     "infer_elements",
     "extract_text_regions",

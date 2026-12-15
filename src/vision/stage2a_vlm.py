@@ -1,12 +1,11 @@
 """
-Stage 2A — VLM Element Inference (Qwen2-VL) (Person 1 CV Pipeline)
+Stage 2A — VLM Element Inference (ScreenVLM / Qwen2-VL) (Person 1 CV Pipeline)
 
 Responsibilities:
-1. Construct a strict 4-part prompt with agreed UI vocabulary and concrete JSON schema.
-2. Run inference using Qwen2-VL (supports 4-bit quantization for 12GB GPUs).
-3. Enforce structured JSON parsing with up to 2 retry attempts.
-4. Post-parse validation: Discard out-of-bounds bounding boxes and hallucinated coordinates.
-5. Return a clean Stage2AResult without crashing downstream stages.
+1. Run inference using ScreenVLM (default, compact ScreenTag parser) or Qwen2-VL (JSON).
+2. Parse ScreenTag markup (with 55-to-26 class mapping) or JSON with retry attempts.
+3. Post-parse validation: Discard out-of-bounds bounding boxes and normalize types.
+4. Return a clean Stage2AResult without crashing downstream stages.
 """
 
 import os
@@ -18,6 +17,11 @@ from PIL import Image
 from src.common.types import UIElement, BoundingBox, StyleHints, Stage2AResult
 from configs.config import (
     DEFAULT_MODEL_NAME,
+    QWEN_MODEL_NAME,
+    SCREENVLM_MODEL_NAME,
+    SCREENVLM_NORM_SIZE,
+    SCREENVLM_MAX_NEW_TOKENS,
+    SCREENVLM_PROMPT,
     USE_4BIT_QUANTIZATION,
     MAX_PARSE_RETRIES,
     STAGE2A_REMOTE_ENABLED,
@@ -77,6 +81,147 @@ Hard Constraint:
 Output ONLY the raw JSON array. Do not include markdown formatting (like ```json), commentary, or notes before or after.
 """
     return prompt
+
+
+# Mapping from ScreenParse / ScreenVLM's 55-class taxonomy (and common aliases)
+# to Mirror UI's frozen 26-class UI_TYPE_VOCABULARY.
+SCREENVLM_TO_UIR_TYPE: Dict[str, str] = {
+    # Structural & layout
+    "table": "table",
+    "column": "container",
+    "column_browser": "container",
+    "browser": "container",
+    "window": "container",
+    "screen": "container",
+    "list": "list",
+    "list_item": "container",
+    "side_bar": "sidebar",
+    "sidebar": "sidebar",
+    "toolbar": "navbar",
+    "navigation_bar": "navbar",
+    "navbar": "navbar",
+    "status_bar": "header",
+    "tab_bar": "navbar",
+    "bottom_navigation": "navbar",
+    "breadcrumb": "navbar",
+    "page_control": "navbar",
+    "menu": "list",
+    "pagination": "navbar",
+    "tab": "tab",
+    "carousel": "section",
+    "section": "section",
+    "header": "header",
+    "footer": "footer",
+    "form": "form",
+    "card": "card",
+    "container": "container",
+    "divider": "divider",
+    # Interactive controls
+    "button": "button",
+    "utility_button": "button",
+    "app_icon": "icon",
+    "icon": "icon",
+    "search_field": "input",
+    "search_bar": "input",
+    "text_input": "input",
+    "input": "input",
+    "textarea": "textarea",
+    "tooltip": "modal",
+    "slider": "input",
+    "picker": "select",
+    "date_time_picker": "select",
+    "calendar": "select",
+    "select": "select",
+    "context_menu": "modal",
+    "contextmenu": "modal",
+    "dock_menu": "modal",
+    "dockmenu": "modal",
+    "edit_menu": "modal",
+    "editmenu": "modal",
+    "popup_menu": "modal",
+    "modal": "modal",
+    "scroll": "container",
+    "switch": "switch",
+    "toggle": "switch",
+    "toggles": "switch",
+    "stepper": "input",
+    "steppers": "input",
+    "checkbox": "checkbox",
+    "radiobox": "radio",
+    "radio": "radio",
+    "link": "link",
+    # Content & media
+    "image": "image",
+    "video": "image",
+    "file_icon": "icon",
+    "chart": "image",
+    "rating_indicator": "badge",
+    "avatar": "avatar",
+    "badge": "badge",
+    "alert": "modal",
+    "notification": "badge",
+    "progress_bar": "badge",
+    "text": "text_block",
+    "heading": "text_block",
+    "code_snippet": "text_block",
+    "text_block": "text_block",
+    "logo": "image",
+}
+
+_SCREENTAG_PATTERN = re.compile(
+    r"<(?P<tag>[a-zA-Z][a-zA-Z0-9_-]*)>"
+    r"\s*<loc_(?P<l>\d+)><loc_(?P<t>\d+)><loc_(?P<r>\d+)><loc_(?P<b>\d+)>"
+)
+
+
+def map_screentag_label(label: str) -> str:
+    """Map a ScreenVLM / ScreenParse tag name to Mirror UI's 26-class vocabulary."""
+    normalized = re.sub(r"[-\s]+", "_", str(label).strip().lower())
+    mapped = SCREENVLM_TO_UIR_TYPE.get(normalized, normalized)
+    return mapped if mapped in UI_TYPE_VOCABULARY else "container"
+
+
+def parse_screentag_to_raw_elements(
+    raw_text: str,
+    image_width: int,
+    image_height: int,
+    norm_size: int = SCREENVLM_NORM_SIZE,
+) -> Optional[List[Dict[str, Any]]]:
+    """
+    Parse ScreenVLM's ScreenTag output into raw element dicts compatible with
+    ``validate_and_filter_elements``.
+
+    Returns None if no valid ScreenTag elements are found so the retry loop
+    can treat empty/malformed output consistently.
+    """
+    elements: List[Dict[str, Any]] = []
+    for idx, match in enumerate(_SCREENTAG_PATTERN.finditer(raw_text)):
+        tag = match.group("tag").lower()
+        if tag in ("screentag", "layout"):
+            continue
+
+        left, top, right, bottom = [
+            max(0, min(int(match.group(k)), norm_size))
+            for k in ("l", "t", "r", "b")
+        ]
+        if right < left:
+            left, right = right, left
+        if bottom < top:
+            top, bottom = bottom, top
+
+        x = left / norm_size * image_width
+        y = top / norm_size * image_height
+        w = (right - left) / norm_size * image_width
+        h = (bottom - top) / norm_size * image_height
+
+        elements.append({
+            "id": f"elem_{len(elements)}",
+            "type": map_screentag_label(tag),
+            "bounds": {"x": x, "y": y, "w": w, "h": h},
+            "style_hints": {},
+        })
+
+    return elements if elements else None
 
 
 def extract_json_from_text(raw_text: str) -> Optional[List[Dict[str, Any]]]:
@@ -189,6 +334,13 @@ def validate_and_filter_elements(
     return valid_elements
 
 
+def _resolve_cuda_dtype(torch_module: Any) -> Any:
+    """Return bfloat16 when supported by the CUDA device, else float16."""
+    if torch_module.cuda.is_available() and torch_module.cuda.is_bf16_supported():
+        return torch_module.bfloat16
+    return torch_module.float16
+
+
 class Qwen2VLInference:
     """
     Wrapper for Qwen2-VL model inference using Hugging Face Transformers.
@@ -197,7 +349,7 @@ class Qwen2VLInference:
 
     def __init__(
         self,
-        model_name: str = DEFAULT_MODEL_NAME,
+        model_name: str = QWEN_MODEL_NAME,
         use_4bit: bool = USE_4BIT_QUANTIZATION,
         device: Optional[str] = None,
         use_remote: Optional[bool] = None
@@ -241,12 +393,13 @@ class Qwen2VLInference:
         self.processor = AutoProcessor.from_pretrained(self.model_name)
 
         # Load model weights
+        cuda_dtype = _resolve_cuda_dtype(torch) if self.device == "cuda" else torch.float32
         if self.use_4bit and self.device == "cuda":
             from transformers import BitsAndBytesConfig
             bnb_config = BitsAndBytesConfig(
                 load_in_4bit=True,
                 bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=torch.bfloat16,
+                bnb_4bit_compute_dtype=cuda_dtype,
                 bnb_4bit_use_double_quant=True
             )
             self.model = Qwen2VLForConditionalGeneration.from_pretrained(
@@ -255,10 +408,9 @@ class Qwen2VLInference:
                 device_map="auto"
             )
         else:
-            dtype = torch.bfloat16 if self.device == "cuda" else torch.float32
             self.model = Qwen2VLForConditionalGeneration.from_pretrained(
                 self.model_name,
-                torch_dtype=dtype,
+                torch_dtype=cuda_dtype,
                 device_map="auto" if self.device == "cuda" else None
             )
             if self.device == "cpu":
@@ -325,15 +477,110 @@ class Qwen2VLInference:
         return output_text
 
 
+class ScreenVLMInference:
+    """
+    Wrapper for docling-project/ScreenVLM (Idefics3-based 316M complete screen parser).
+    Outputs compact ScreenTag markup with [0, 500] normalized location tokens.
+    """
+
+    def __init__(
+        self,
+        model_name: str = SCREENVLM_MODEL_NAME,
+        use_4bit: bool = False,
+        device: Optional[str] = None,
+        use_remote: Optional[bool] = None,
+    ):
+        if use_remote:
+            raise ValueError(
+                "ScreenVLMInference runs locally and does not support RemoteQwen2VLInference; "
+                "use Qwen2VLInference(use_remote=True) for remote Gradio inference."
+            )
+        self.model_name = model_name
+        # ScreenVLM is ~0.3B params (~0.7GB in FP16/BF16), so 4-bit quantization is unnecessary
+        self.use_4bit = use_4bit
+        self.use_remote = False
+        self.model = None
+        self.processor = None
+
+        if device:
+            self.device = device
+        else:
+            import torch
+            self.device = "cuda" if torch.cuda.is_available() else "cpu"
+
+    def load_model(self):
+        """Loads the ScreenVLM model and processor into memory (idempotent)."""
+        if self.model is not None:
+            return
+
+        import torch
+        from transformers import AutoProcessor, AutoModelForVision2Seq
+
+        print(f"Loading ScreenVLM model: '{self.model_name}' (device={self.device})...")
+        self.processor = AutoProcessor.from_pretrained(self.model_name)
+
+        dtype = _resolve_cuda_dtype(torch) if self.device == "cuda" else torch.float32
+        self.model = AutoModelForVision2Seq.from_pretrained(
+            self.model_name,
+            torch_dtype=dtype,
+            _attn_implementation="sdpa",
+        ).to(self.device)
+        self.model.eval()
+        print("ScreenVLM model loaded successfully.")
+
+    def generate_response(self, pil_image: Image.Image, prompt_text: str = SCREENVLM_PROMPT) -> str:
+        """Runs forward inference through ScreenVLM and returns raw ScreenTag text."""
+
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image"},
+                    {"type": "text", "text": prompt_text},
+                ],
+            }
+        ]
+        prompt = self.processor.apply_chat_template(messages, add_generation_prompt=True)
+        inputs = self.processor(
+            text=prompt,
+            images=[pil_image],
+            return_tensors="pt",
+        ).to(self.device)
+
+        import torch
+        with torch.no_grad():
+            generated_ids = self.model.generate(
+                **inputs,
+                max_new_tokens=SCREENVLM_MAX_NEW_TOKENS,
+                do_sample=False,
+            )
+
+        prompt_length = inputs.input_ids.shape[1]
+        output_text = self.processor.batch_decode(
+            generated_ids[:, prompt_length:],
+            skip_special_tokens=False,
+        )[0].lstrip()
+        return output_text
+
+
+def _is_screentag_engine(vlm_engine: Any) -> bool:
+    if isinstance(vlm_engine, ScreenVLMInference):
+        return True
+    if isinstance(vlm_engine, Qwen2VLInference):
+        return False
+    model_name = str(getattr(vlm_engine, "model_name", "")).lower()
+    return "screenvlm" in model_name
+
+
 def infer_elements(
     normalized_image_path: str,
-    vlm_engine: Optional[Qwen2VLInference] = None,
+    vlm_engine: Optional[Any] = None,
     max_retries: int = MAX_PARSE_RETRIES
 ) -> Stage2AResult:
     """
     Main entry point for Stage 2A.
-    Analyzes the normalized image, generates elements, parses JSON,
-    and applies retry logic on parse failure.
+    Analyzes the normalized image, generates elements (ScreenTag for ScreenVLM or
+    JSON for Qwen2-VL), and applies retry logic on parse failure.
     """
     if not os.path.exists(normalized_image_path):
         return Stage2AResult(
@@ -345,19 +592,25 @@ def infer_elements(
     pil_image = Image.open(normalized_image_path).convert("RGB")
     img_w, img_h = pil_image.size
 
-    # Initialize model if not passed in
+    # Initialize default model if not passed in
     if vlm_engine is None:
-        vlm_engine = Qwen2VLInference()
+        if STAGE2A_REMOTE_ENABLED:
+            vlm_engine = Qwen2VLInference(use_remote=True)
+        elif "screenvlm" in DEFAULT_MODEL_NAME.lower():
+            vlm_engine = ScreenVLMInference()
+        else:
+            vlm_engine = Qwen2VLInference()
     vlm_engine.load_model()
 
-    prompt = build_system_prompt(img_w, img_h)
+    use_screentag = _is_screentag_engine(vlm_engine)
+    prompt = SCREENVLM_PROMPT if use_screentag else build_system_prompt(img_w, img_h)
     raw_response = ""
-    parsed_json = None
+    parsed_elements = None
 
     # Retry loop (attempt 0 + up to max_retries)
     for attempt in range(max_retries + 1):
         try:
-            if attempt > 0:
+            if attempt > 0 and not use_screentag:
                 print(f"[Stage 2A] Parse retry {attempt}/{max_retries} with error correction prompt...")
                 correction_prompt = (
                     prompt + "\n\nCRITICAL ERROR: Your previous response was not valid JSON. "
@@ -366,10 +619,16 @@ def infer_elements(
                 )
                 raw_response = vlm_engine.generate_response(pil_image, correction_prompt)
             else:
+                if attempt > 0:
+                    print(f"[Stage 2A] ScreenTag parse retry {attempt}/{max_retries}...")
                 raw_response = vlm_engine.generate_response(pil_image, prompt)
 
-            parsed_json = extract_json_from_text(raw_response)
-            if parsed_json is not None:
+            if use_screentag:
+                parsed_elements = parse_screentag_to_raw_elements(raw_response, img_w, img_h)
+            else:
+                parsed_elements = extract_json_from_text(raw_response)
+
+            if parsed_elements is not None:
                 break
         except Exception as err:
             if attempt == max_retries:
@@ -381,16 +640,17 @@ def infer_elements(
                 )
 
     # If parsing still failed after all retries, return graceful failure without crashing
-    if parsed_json is None:
+    if parsed_elements is None:
+        fmt_name = "ScreenTag" if use_screentag else "JSON"
         return Stage2AResult(
             elements=[],
             status="failed",
-            error_message=f"Failed to parse valid JSON from VLM output after {max_retries} retries.",
+            error_message=f"Failed to parse valid {fmt_name} from VLM output after {max_retries} retries.",
             raw_response=raw_response
         )
 
     # Post-parse validation: validate and filter bounding boxes
-    valid_elements = validate_and_filter_elements(parsed_json, img_w, img_h)
+    valid_elements = validate_and_filter_elements(parsed_elements, img_w, img_h)
 
     return Stage2AResult(
         elements=valid_elements,
