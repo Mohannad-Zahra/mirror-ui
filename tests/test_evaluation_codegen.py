@@ -289,3 +289,41 @@ def test_gate2_manifest_cwssim_deep_metrics_and_markdown(monkeypatch, tmp_path):
     assert "Mean CW-SSIM" in md
     assert "0.8900" in md
     assert "configs/profiles.py" in md
+
+
+def test_pipeline2_helper_passes_valid_render_page_kwargs(monkeypatch, tmp_path):
+    import inspect
+    from PIL import Image
+    from src.codegen.browser_render import RenderOutcome, STATUS_RENDERED, STAGE_DONE, render_page as real_render_page
+
+    valid_params = set(inspect.signature(real_render_page).parameters)
+    captured_calls = []
+    shot_path = tmp_path / "shot.png"
+    Image.new("RGB", (1280, 800), color="white").save(shot_path)
+
+    async def _spy_render_page(files, **kwargs):
+        captured_calls.append(set(kwargs))
+        assert set(kwargs).issubset(valid_params), f"Invalid render_page kwargs: {set(kwargs) - valid_params}"
+        assert "screenshot_path" in kwargs
+        return RenderOutcome(
+            status=STATUS_RENDERED,
+            stage=STAGE_DONE,
+            screenshot=shot_path,
+            width=1280,
+            height=800,
+            viewport=(1280, 800),
+            boxes={"root": {"x": 0, "y": 0, "w": 1280, "h": 800}},
+        )
+
+    monkeypatch.setattr("src.evaluation._pipeline2_helper.render_page", _spy_render_page)
+    res = evaluate_one_uir(
+        UIR_SAMPLES_DIR / "01_login_form.json",
+        mock_llm=True,
+        use_rag=False,
+        render=True,
+        validator=_fake_babel_validator,
+        work_dir=tmp_path / "work",
+    )
+    assert len(captured_calls) == 1
+    assert res["render_error"] is None
+    assert res["element_match"] is not None
