@@ -18,6 +18,7 @@ from src.evaluation.gate1_embeddings import (
 )
 from src.evaluation.gate2_model_routing import (
     build_gate2_arm_config,
+    render_gate2_markdown,
     run_gate2_ablation,
 )
 from src.evaluation.person2_eval import run_person2_eval
@@ -240,3 +241,51 @@ def test_gate1_device_env_propagation_and_from_json_merge(monkeypatch, tmp_path)
     assert merged["decision"]["status"] == "decided"
     assert merged["decision"]["selected_default"] == "qwen3-0.6b"
     assert md_out.exists()
+
+
+def test_gate2_manifest_cwssim_deep_metrics_and_markdown(monkeypatch, tmp_path):
+    manifest_path = tmp_path / "gate2_manifest.json"
+    manifest_path.write_text(
+        json.dumps([{"id": "login", "uir": str(UIR_SAMPLES_DIR / "01_login_form.json"), "image": None}]),
+        encoding="utf-8",
+    )
+    sentinel_deep = object()
+    seen_deep = []
+
+    async def _fake_eval_one(uir_path, **kwargs):
+        seen_deep.append(kwargs.get("deep_metrics"))
+        return {
+            "sample": Path(uir_path).name,
+            "compiled": True,
+            "validation_status": "valid",
+            "files_generated": 2,
+            "generation_failures": 0,
+            "ssim": 0.78,
+            "cw_ssim": 0.89,
+            "element_match": 0.82,
+            "lpips": 0.71,
+            "clip": 0.84,
+            "dreamsim": 0.88,
+            "composite": 0.83,
+            "iterations": 1,
+            "latency_s": 0.12,
+            "render_error": None,
+        }
+
+    monkeypatch.setattr("src.evaluation.gate2_model_routing.evaluate_one_uir_async", _fake_eval_one)
+    monkeypatch.setattr("src.evaluation.gate2_model_routing.build_deep_metrics", lambda device=None: sentinel_deep)
+
+    report = run_gate2_ablation(
+        manifest_path=manifest_path,
+        arms=("A", "D"),
+        mock_llm=True,
+        enable_deep_metrics=True,
+    )
+    assert seen_deep == [sentinel_deep, sentinel_deep]
+    assert report["arms"][0]["mean_cwssim"] == pytest.approx(0.89)
+    assert report["arms"][0]["mean_dreamsim"] == pytest.approx(0.88)
+
+    md = render_gate2_markdown(report)
+    assert "Mean CW-SSIM" in md
+    assert "0.8900" in md
+    assert "configs/profiles.py" in md

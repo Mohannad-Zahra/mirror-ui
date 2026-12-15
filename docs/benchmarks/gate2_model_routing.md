@@ -10,17 +10,17 @@
 
 ## Recorded Run Summary
 
-| Arm | Configuration | Mode | CPR | Mean SSIM | Element Match | CLIP | DreamSim | Mean Latency (s) | Peak VRAM (MB) |
-|---|---|---|---|---|---|---|---|---|---|
-| `A` | 3B one-shot (no RAG, no loops) | `mock-llm` | N/A | N/A | N/A | N/A | N/A | 0.0080 | N/A |
-| `B` | 3B + RAG + Loops (--profile laptop) | `mock-llm` | N/A | N/A | N/A | N/A | N/A | 0.0136 | N/A |
-| `C` | 7B + RAG + Loops (all-7B override) | `mock-llm` | N/A | N/A | N/A | N/A | N/A | 0.0160 | N/A |
-| `D` | Hybrid 3B naming/leaf + 7B rest (--profile benchmark) | `mock-llm` | N/A | N/A | N/A | N/A | N/A | 0.0161 | N/A |
+| Arm | Configuration | Mode | CPR | Mean SSIM | Mean CW-SSIM | Element Match | CLIP | DreamSim | Mean Latency (s) | Peak VRAM (MB) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `A` | 3B one-shot (no RAG, no loops) | `mock-llm` | 1.0000 | N/A | N/A | N/A | N/A | N/A | 0.0944 | N/A |
+| `B` | 3B + RAG + Loops (--profile laptop) | `mock-llm` | 1.0000 | N/A | N/A | N/A | N/A | N/A | 0.0828 | N/A |
+| `C` | 7B + RAG + Loops (all-7B override) | `mock-llm` | 1.0000 | N/A | N/A | N/A | N/A | N/A | 0.0895 | N/A |
+| `D` | Hybrid 3B naming/leaf + 7B rest (--profile benchmark) | `mock-llm` | 1.0000 | N/A | N/A | N/A | N/A | N/A | 0.0842 | N/A |
 
 ## Gate 2 Status
 
-- Live `(B)` requires a running `--profile laptop` endpoint (`qwen2.5-coder:3b`), and live `(C)`/`(D)` require a `>= 16 GB VRAM` vLLM server serving `Qwen/Qwen2.5-Coder-7B-Instruct-AWQ` + `Qwen/Qwen2.5-Coder-3B-Instruct`.
-- Until live GPU runs execute on all 4 arms with paired visual references, `configs/profiles.py` defaults remain unchanged.
+- Live `(B)` requires a running `--profile laptop` Ollama endpoint (`qwen2.5-coder:3b`), and live `(C)`/`(D)` require a `>= 16 GB VRAM` vLLM server serving `Qwen/Qwen2.5-Coder-7B-Instruct-AWQ` + `Qwen/Qwen2.5-Coder-3B-Instruct`.
+- Live Ollama 3B + vLLM 7B-AWQ (`>= 16 GB VRAM`) + paired Design2Code runs are still required before locking `configs/profiles.py` defaults.
 
 ## Reproducible Commands
 
