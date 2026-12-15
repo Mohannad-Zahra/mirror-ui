@@ -143,3 +143,8 @@ RAG_TOP_K = 3
 # Embedder spec consumed by src.codegen.rag.embeddings.get_embedder().
 # CPU-only by design: keeps GPU VRAM free for the coder model (revisited in Gate 1).
 RAG_EMBEDDER_DEFAULT = "qwen3-0.6b"
+# Conditional hybrid visual re-ranker for screenshot-modality RAG retrieval (#52).
+RAG_VISUAL_RERANK_ENABLED: bool = False  # Enabled only after before/after benchmark passes
+RAG_VISUAL_RERANK_ALPHA: float = 0.30    # Weight on CLIP visual similarity [0, 1]
+RAG_VISUAL_CANDIDATE_K: int = 10         # Text candidates fetched before visual re-ranking
+RAG_THUMBNAILS_DIR: str = "data/rag/thumbnails"
