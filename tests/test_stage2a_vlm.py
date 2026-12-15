@@ -236,3 +236,43 @@ def test_infer_elements_routes_remote_flag_to_qwen(monkeypatch, tmp_path):
     assert res.status == "success"
     assert len(res.elements) == 1
     assert res.elements[0].type == "button"
+
+
+def test_screenvlm_load_model_supports_auto_model_for_image_text_to_text(monkeypatch):
+    import sys
+    import types
+
+    calls = {}
+
+    class _DummyModel:
+        def to(self, device):
+            calls["device"] = device
+            return self
+
+        def eval(self):
+            calls["eval"] = True
+            return self
+
+    class _DummyAutoProcessor:
+        @staticmethod
+        def from_pretrained(name):
+            calls["processor"] = name
+            return object()
+
+    class _DummyAutoImageTextToText:
+        @staticmethod
+        def from_pretrained(name, **kwargs):
+            calls["model"] = name
+            calls["kwargs"] = kwargs
+            return _DummyModel()
+
+    fake_transformers = types.ModuleType("transformers")
+    fake_transformers.AutoProcessor = _DummyAutoProcessor
+    fake_transformers.AutoModelForImageTextToText = _DummyAutoImageTextToText
+    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
+
+    eng = ScreenVLMInference(device="cpu")
+    eng.load_model()
+    assert calls["model"] == eng.model_name
+    assert calls["kwargs"]["attn_implementation"] == "sdpa"
+    assert calls["eval"] is True

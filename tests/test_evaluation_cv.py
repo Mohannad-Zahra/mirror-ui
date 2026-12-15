@@ -234,6 +234,46 @@ def test_fetch_rico_pairs_manifest_and_markdown_render(tmp_path):
     elements, _, _ = parsed
     assert len(elements) >= 3
 
+
+def test_evaluate_stage2a_iou_scales_raw_predictions_to_norm_size(tmp_path):
+    # GT is 1440x2560, which load_rico_sample scales to 720x1280 (scale=0.5)
+    ann = {
+        "bounds": [0, 0, 1440, 2560],
+        "componentLabel": "Group",
+        "children": [
+            {"bounds": [144, 256, 720, 512], "componentLabel": "Text Button", "children": []},
+        ],
+    }
+    ann_path = tmp_path / "rico_large.json"
+    ann_path.write_text(json.dumps(ann), encoding="utf-8")
+
+    # Raw screenshot is 1440x2560
+    img_path = tmp_path / "rico_large.png"
+    Image.new("RGB", (1440, 2560), color="white").save(img_path)
+
+    class _LargeEngine:
+        model_name = "docling-project/ScreenVLM"
+
+        def load_model(self):
+            return None
+
+        def generate_response(self, pil_image, prompt_text=""):
+            # ScreenTag [0, 500] normalized tokens corresponding to exact GT boxes on 1440x2560
+            return (
+                "<screentag>"
+                "<group><loc_0><loc_0><loc_500><loc_500></group>"
+                "<button><loc_50><loc_50><loc_250><loc_100>OK</button>"
+                "</screentag>"
+            )
+
+    report = evaluate_stage2a_iou(
+        [("rico_large", ann_path, img_path)],
+        vlm_engine=_LargeEngine(),
+    )
+    assert report["sample_count"] == 1
+    assert report["mean_iou"] == pytest.approx(1.0, abs=1e-3)
+    assert report["f1_at_50"] == pytest.approx(1.0)
+
     md = render_stage2a_iou_markdown(
         {
             "sample_count": 2,
