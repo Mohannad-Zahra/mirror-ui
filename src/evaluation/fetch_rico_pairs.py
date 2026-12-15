@@ -1,0 +1,150 @@
+"""
+Download paired RICO screenshots and semantic annotations from Hugging Face
+for Stage 2A IoU evaluation (ISSUE-025).
+
+Usage:
+    python -m src.evaluation.fetch_rico_pairs --limit 100
+    python -m src.evaluation.fetch_rico_pairs --out-dir data/rico --limit 100
+"""
+
+import argparse
+import io
+import json
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Mapping, Optional
+
+from PIL import Image
+
+RICO_HF_DATASET = "creative-graphic-design/Rico"
+RICO_HF_PARQUET = (
+    "ui-screenshots-and-hierarchies-with-semantic-annotations/"
+    "test-00000-of-00001.parquet"
+)
+
+_ANNOTATION_KEYS = (
+    "ui_hierarchy",
+    "semantic_annotations",
+    "annotation",
+    "hierarchy",
+    "json",
+)
+_IMAGE_KEYS = ("image", "screenshot", "img")
+
+
+def _extract_image(row: Mapping[str, Any]) -> Optional[Image.Image]:
+    raw = None
+    for key in _IMAGE_KEYS:
+        if key in row and row[key] is not None:
+            raw = row[key]
+            break
+    if raw is None:
+        return None
+    if isinstance(raw, Image.Image):
+        return raw.convert("RGB")
+    if isinstance(raw, Mapping):
+        if raw.get("bytes") is not None:
+            return Image.open(io.BytesIO(raw["bytes"])).convert("RGB")
+        if raw.get("path"):
+            return Image.open(raw["path"]).convert("RGB")
+    if isinstance(raw, (bytes, bytearray)):
+        return Image.open(io.BytesIO(raw)).convert("RGB")
+    return None
+
+
+def _extract_annotation(row: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    raw = None
+    for key in _ANNOTATION_KEYS:
+        if key in row and row[key] is not None:
+            raw = row[key]
+            break
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            return None
+    if not isinstance(raw, dict):
+        return None
+    root = raw.get("activity", {}).get("root", raw)
+    if not isinstance(root, dict) or not isinstance(root.get("bounds"), list):
+        return None
+    return raw
+
+
+def iter_rico_hf_rows(
+    dataset_id: str = RICO_HF_DATASET,
+    data_file: str = RICO_HF_PARQUET,
+) -> Iterable[Mapping[str, Any]]:
+    """Stream rows from the Hugging Face RICO semantic-annotations parquet."""
+    from datasets import load_dataset
+
+    return load_dataset(
+        dataset_id,
+        data_files=data_file,
+        split="train",
+        streaming=True,
+    )
+
+
+def fetch_rico_pairs(
+    out_dir: Path = Path("data/rico"),
+    limit: int = 100,
+    rows: Optional[Iterable[Mapping[str, Any]]] = None,
+) -> List[Dict[str, str]]:
+    """
+    Save up to `limit` paired RICO screenshots and JSON annotations under `out_dir`,
+    returning and writing `manifest.json`.
+    """
+    out_dir = Path(out_dir)
+    images_dir = out_dir / "images"
+    ann_dir = out_dir / "semantic_annotations"
+    images_dir.mkdir(parents=True, exist_ok=True)
+    ann_dir.mkdir(parents=True, exist_ok=True)
+
+    source_rows = rows if rows is not None else iter_rico_hf_rows()
+    manifest: List[Dict[str, str]] = []
+
+    for row in source_rows:
+        if len(manifest) >= limit:
+            break
+        img = _extract_image(row)
+        ann = _extract_annotation(row)
+        if img is None or ann is None:
+            continue
+
+        idx = len(manifest)
+        sample_id = f"{idx:04d}"
+        img_path = images_dir / f"{sample_id}.png"
+        ann_path = ann_dir / f"{sample_id}.json"
+
+        img.save(img_path, format="PNG")
+        ann_path.write_text(json.dumps(ann), encoding="utf-8")
+
+        manifest.append(
+            {
+                "id": sample_id,
+                "image": str(img_path),
+                "annotation": str(ann_path),
+            }
+        )
+
+    manifest_path = out_dir / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return manifest
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Fetch paired RICO screenshots and annotations from Hugging Face."
+    )
+    parser.add_argument("--out-dir", type=Path, default=Path("data/rico"))
+    parser.add_argument("--limit", type=int, default=100)
+    args = parser.parse_args()
+
+    manifest = fetch_rico_pairs(out_dir=args.out_dir, limit=args.limit)
+    print(f"Saved {len(manifest)} paired RICO samples to {args.out_dir / 'manifest.json'}")
+
+
+if __name__ == "__main__":
+    main()

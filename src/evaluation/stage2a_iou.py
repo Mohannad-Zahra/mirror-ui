@@ -23,7 +23,7 @@ from configs.config import MAX_IMAGE_DIMENSION, UI_TYPE_VOCABULARY
 from src.calibration.rico import load_rico_sample
 from src.common.types import BoundingBox, EnrichedUIElement
 from src.vision.geometry import iou
-from src.vision.stage2a_vlm import infer_elements, map_screentag_label
+from src.vision.stage2a_vlm import create_default_vlm_engine, infer_elements, map_screentag_label
 
 # Exact class IDs from creative-graphic-design/Rico + string componentLabel variants
 RICO_ID_TO_NAME: Dict[str, str] = {
@@ -211,6 +211,7 @@ def evaluate_stage2a_iou(
     total_pred = 0
     evaluated = 0
     failed_samples = 0
+    engine = vlm_engine
 
     for sample_id, ann_path, image_path in samples:
         loaded = _load_gt_from_annotation(ann_path)
@@ -223,7 +224,9 @@ def evaluate_stage2a_iou(
             raw_preds = predictions_by_id.get(sample_id, [])
             pred_boxes = _parse_prediction_list(raw_preds)
         elif image_path is not None:
-            res = infer_elements(str(image_path), vlm_engine=vlm_engine)
+            if engine is None:
+                engine = create_default_vlm_engine()
+            res = infer_elements(str(image_path), vlm_engine=engine)
             if res.status != "success":
                 failed_samples += 1
             pred_boxes = [(el.type, el.bounds) for el in res.elements]
@@ -260,6 +263,35 @@ def evaluate_stage2a_iou(
         "sample_count": evaluated,
         "failed_inference_count": failed_samples,
     }
+
+
+def render_stage2a_iou_markdown(report: Mapping[str, Any]) -> str:
+    """Render a Stage 2A IoU evaluation report dictionary as Markdown."""
+    lines = [
+        "# Stage 2A Element Detection IoU Report (`ISSUE-025`)",
+        "",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| Samples Evaluated | {report.get('sample_count', 0)} |",
+        f"| Failed Inference Samples | {report.get('failed_inference_count', 0)} |",
+        f"| Mean IoU | {report.get('mean_iou', 0.0):.4f} |",
+        f"| Precision @ IoU 0.50 | {report.get('precision_at_50', 0.0):.4f} |",
+        f"| Recall @ IoU 0.50 | {report.get('recall_at_50', 0.0):.4f} |",
+        f"| F1 @ IoU 0.50 | {report.get('f1_at_50', 0.0):.4f} |",
+        "",
+        "## Per-Type Mean IoU",
+        "",
+        "| UIR Type | Mean IoU |",
+        "|---|---|",
+    ]
+    per_type = report.get("per_type_iou") or {}
+    if per_type:
+        for ui_type, val in sorted(per_type.items()):
+            lines.append(f"| `{ui_type}` | {float(val):.4f} |")
+    else:
+        lines.append("| (none) | 0.0000 |")
+    lines.append("")
+    return "\n".join(lines)
 
 
 def _load_samples_and_predictions(
@@ -314,6 +346,7 @@ def main() -> None:
     parser.add_argument("--predictions", type=Path, default=None)
     parser.add_argument("--samples", type=int, default=100)
     parser.add_argument("--out", type=Path, default=Path("eval_results/stage2a_iou.json"))
+    parser.add_argument("--md-out", type=Path, default=None)
     args = parser.parse_args()
 
     samples, predictions_by_id = _load_samples_and_predictions(
@@ -322,6 +355,9 @@ def main() -> None:
     report = evaluate_stage2a_iou(samples, predictions_by_id=predictions_by_id)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    if args.md_out is not None:
+        args.md_out.parent.mkdir(parents=True, exist_ok=True)
+        args.md_out.write_text(render_stage2a_iou_markdown(report), encoding="utf-8")
     print(json.dumps(report, indent=2))
 
 
