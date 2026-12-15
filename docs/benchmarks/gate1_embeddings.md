@@ -7,16 +7,16 @@
 
 | Embedder | Device | Recall@3 | MRR | Mean Query Latency (ms) | Peak RSS (MB) | Peak VRAM (MB) |
 |---|---|---|---|---|---|---|
-| `hash` | `cpu` | 1.0000 | 0.9667 | 5.998 | 102.3 | 0.0 |
-| `qwen3-0.6b` | `cpu` | 1.0000 | 1.0000 | 791.448 | 1564.9 | 0.0 |
-| `qwen3-4b` | `>= 16 GB VRAM` | Pending | Pending | Pending | Pending | Pending |
-| `qwen3-8b` | `>= 24 GB VRAM` | Pending | Pending | Pending | Pending | Pending |
+| `hash` | `cpu` | 1.0000 | 0.9667 | 1.715 | 147.8 | 0.0 |
+| `qwen3-0.6b` | `cpu` | 1.0000 | 1.0000 | 403.806 | 2251.2 | 0.0 |
+| `qwen3-4b` | `cuda` | 1.0000 | 1.0000 | 62.063 | 2001.4 | 7883.7 |
+| `qwen3-8b` | `cuda` | 1.0000 | 1.0000 | 81.390 | 2023.3 | 14600.5 |
 
 ## Gate 1 Status
 
-- **Status:** `pending_remote_gpu_arms`
+- **Status:** `decided`
 - **Active Default (`configs/config.py`):** `qwen3-0.6b`
-- **Notes:** Full Gate 1 decision requires both qwen3-0.6b and qwen3-8b measurements (>= 24 GB VRAM for 8B FP16).
+- **Notes:** `qwen3-0.6b` Recall@3 is within `0.0000` (`<= 0.03`) of `qwen3-8b`; retaining CPU `0.6B` default.
 
 ## Reproducible Commands
 
