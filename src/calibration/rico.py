@@ -4,7 +4,7 @@ RICO view-hierarchy / semantic-annotation loader and Tree Edit Distance (zss).
 
 import json
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Tuple
 
 import zss
 
@@ -67,10 +67,13 @@ def _flatten_elements(root: UIRNode) -> List[EnrichedUIElement]:
     return out
 
 
-def load_rico_sample(path: Path) -> Optional[Tuple[List[EnrichedUIElement], UIRNode, Tuple[int, int]]]:
-    """Load one RICO JSON file and scale it to Stage 1's 1280px normalized space."""
-    data = json.loads(path.read_text(encoding="utf-8"))
-    root_raw = data.get("activity", {}).get("root", data)
+def parse_rico_dict(
+    data: Mapping[str, Any],
+) -> Optional[Tuple[List[EnrichedUIElement], UIRNode, Tuple[int, int]]]:
+    """Parse one RICO annotation mapping and scale it to Stage 1's 1280px normalized space."""
+    root_raw = (data.get("activity") or {}).get("root", data)
+    if not isinstance(root_raw, dict):
+        return None
     bounds_raw = root_raw.get("bounds")
     if not isinstance(bounds_raw, list) or len(bounds_raw) != 4:
         return None
@@ -90,6 +93,12 @@ def load_rico_sample(path: Path) -> Optional[Tuple[List[EnrichedUIElement], UIRN
     if len(elements) < 2:
         return None
     return elements, gt_tree, norm_size
+
+
+def load_rico_sample(path: Path) -> Optional[Tuple[List[EnrichedUIElement], UIRNode, Tuple[int, int]]]:
+    """Load one RICO JSON file and scale it to Stage 1's 1280px normalized space."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return parse_rico_dict(data)
 
 
 def iter_rico_trees(

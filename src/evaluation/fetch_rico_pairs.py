@@ -16,6 +16,8 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from PIL import Image
 
+from src.calibration.rico import parse_rico_dict
+
 RICO_HF_DATASET = "creative-graphic-design/Rico"
 RICO_HF_PARQUET = (
     "ui-screenshots-and-hierarchies-with-semantic-annotations/"
@@ -106,7 +108,7 @@ def _extract_annotation(row: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
                 return None
         if not isinstance(raw, dict):
             return None
-        root = raw.get("activity", {}).get("root", raw)
+        root = (raw.get("activity") or {}).get("root", raw)
         if not isinstance(root, dict) or not isinstance(root.get("bounds"), list):
             return None
         return raw
@@ -167,7 +169,7 @@ def fetch_rico_pairs(
             break
         img = _extract_image(row)
         ann = _extract_annotation(row)
-        if img is None or ann is None:
+        if img is None or ann is None or parse_rico_dict(ann) is None:
             continue
 
         idx = len(manifest)
