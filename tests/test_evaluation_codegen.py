@@ -8,14 +8,17 @@ import pytest
 from configs.profiles import BENCHMARK_MODEL_HEAVY, BENCHMARK_MODEL_LIGHT
 from src.codegen.ingestion import ingest_ui_tree
 from src.codegen.rag.embeddings import get_embedder
-from src.evaluation._pipeline2_helper import evaluate_one_uir
+from src.evaluation._pipeline2_helper import evaluate_one_uir, has_babel_parser
 from src.evaluation.gate1_embeddings import (
     apply_gate1_decision,
+    benchmark_embedder,
     compute_retrieval_metrics,
+    main as gate1_main,
     run_gate1,
 )
 from src.evaluation.gate2_model_routing import (
     build_gate2_arm_config,
+    render_gate2_markdown,
     run_gate2_ablation,
 )
 from src.evaluation.person2_eval import run_person2_eval
@@ -149,3 +152,140 @@ def test_gate2_arm_configs_and_mock_ablation():
     )
     assert len(ablation["arms"]) == 4
     assert all(a["compilation_pass_rate"] == pytest.approx(1.0) for a in ablation["arms"])
+
+
+def test_person2_eval_live_babel_manifest_and_cwssim_aggregation(monkeypatch, tmp_path):
+    assert has_babel_parser(), "tools/node_modules/@babel/parser should be installed"
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(
+        json.dumps([{"id": "login", "uir": str(UIR_SAMPLES_DIR / "01_login_form.json"), "image": None}]),
+        encoding="utf-8",
+    )
+
+    async def _fake_eval_one(uir_path, **kwargs):
+        return {
+            "sample": Path(uir_path).name,
+            "compiled": True,
+            "validation_status": "valid",
+            "files_generated": 2,
+            "generation_failures": 0,
+            "ssim": 0.8,
+            "cw_ssim": 0.92,
+            "element_match": 0.85,
+            "lpips": 0.75,
+            "clip": 0.88,
+            "dreamsim": 0.9,
+            "composite": 0.86,
+            "iterations": 1,
+            "latency_s": 0.1,
+            "render_error": None,
+        }
+
+    monkeypatch.setattr("src.evaluation.person2_eval.evaluate_one_uir_async", _fake_eval_one)
+    report = run_person2_eval(manifest_path=manifest_path, mock_llm=True, use_rag=False)
+    assert report["sample_count"] == 1
+    assert report["mean_ssim"] == pytest.approx(0.8)
+    assert report["mean_cwssim"] == pytest.approx(0.92)
+    assert report["mean_lpips"] == pytest.approx(0.75)
+    assert report["mean_dreamsim"] == pytest.approx(0.9)
+
+
+def test_gate1_device_env_propagation_and_from_json_merge(monkeypatch, tmp_path):
+    queries = json.loads(RAG_QUERIES_PATH.read_text(encoding="utf-8"))[:3]
+    monkeypatch.setenv("MIRROR_UI_EMBEDDER_DEVICE", "cuda:1")
+
+    seen_devices = []
+
+    class _StubEmbedder:
+        name = "qwen3-0.6b"
+
+        def __init__(self, dev):
+            self.device = dev
+
+        def embed_documents(self, texts):
+            return [[float((i + 1) % 7) for i in range(8)] for _ in texts]
+
+        def embed_query(self, text):
+            return [1.0] * 8
+
+    def _fake_get_embedder(spec, device=None):
+        seen_devices.append((spec, device))
+        return _StubEmbedder(device)
+
+    monkeypatch.setattr("src.evaluation.gate1_embeddings.get_embedder", _fake_get_embedder)
+    arm_res = benchmark_embedder("qwen3-0.6b", queries)
+    assert seen_devices == [("qwen3-0.6b", "cuda:1")]
+    assert arm_res["device"] == "cuda:1"
+
+    cpu_json = tmp_path / "cpu.json"
+    gpu_json = tmp_path / "gpu.json"
+    out_json = tmp_path / "merged.json"
+    md_out = tmp_path / "gate1.md"
+
+    cpu_json.write_text(
+        json.dumps({"arms": [{"embedder": "qwen3-0.6b", "device": "cpu", "query_count": 30, "recall_at_3": 0.9, "mrr": 0.85, "mean_latency_ms": 12.0, "peak_rss_mb": 200.0, "peak_vram_mb": 0.0}]}),
+        encoding="utf-8",
+    )
+    gpu_json.write_text(
+        json.dumps({"arms": [{"embedder": "qwen3-8b", "device": "cuda", "query_count": 30, "recall_at_3": 0.92, "mrr": 0.88, "mean_latency_ms": 20.0, "peak_rss_mb": 400.0, "peak_vram_mb": 16000.0}]}),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        "sys.argv",
+        ["gate1_embeddings", "--from-json", str(cpu_json), str(gpu_json), "--out", str(out_json), "--md-out", str(md_out)],
+    )
+    gate1_main()
+    merged = json.loads(out_json.read_text(encoding="utf-8"))
+    assert [a["embedder"] for a in merged["arms"]] == ["qwen3-0.6b", "qwen3-8b"]
+    assert merged["decision"]["status"] == "decided"
+    assert merged["decision"]["selected_default"] == "qwen3-0.6b"
+    assert md_out.exists()
+
+
+def test_gate2_manifest_cwssim_deep_metrics_and_markdown(monkeypatch, tmp_path):
+    manifest_path = tmp_path / "gate2_manifest.json"
+    manifest_path.write_text(
+        json.dumps([{"id": "login", "uir": str(UIR_SAMPLES_DIR / "01_login_form.json"), "image": None}]),
+        encoding="utf-8",
+    )
+    sentinel_deep = object()
+    seen_deep = []
+
+    async def _fake_eval_one(uir_path, **kwargs):
+        seen_deep.append(kwargs.get("deep_metrics"))
+        return {
+            "sample": Path(uir_path).name,
+            "compiled": True,
+            "validation_status": "valid",
+            "files_generated": 2,
+            "generation_failures": 0,
+            "ssim": 0.78,
+            "cw_ssim": 0.89,
+            "element_match": 0.82,
+            "lpips": 0.71,
+            "clip": 0.84,
+            "dreamsim": 0.88,
+            "composite": 0.83,
+            "iterations": 1,
+            "latency_s": 0.12,
+            "render_error": None,
+        }
+
+    monkeypatch.setattr("src.evaluation.gate2_model_routing.evaluate_one_uir_async", _fake_eval_one)
+    monkeypatch.setattr("src.evaluation.gate2_model_routing.build_deep_metrics", lambda device=None: sentinel_deep)
+
+    report = run_gate2_ablation(
+        manifest_path=manifest_path,
+        arms=("A", "D"),
+        mock_llm=True,
+        enable_deep_metrics=True,
+    )
+    assert seen_deep == [sentinel_deep, sentinel_deep]
+    assert report["arms"][0]["mean_cwssim"] == pytest.approx(0.89)
+    assert report["arms"][0]["mean_dreamsim"] == pytest.approx(0.88)
+
+    md = render_gate2_markdown(report)
+    assert "Mean CW-SSIM" in md
+    assert "0.8900" in md
+    assert "configs/profiles.py" in md

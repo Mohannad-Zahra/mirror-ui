@@ -12,6 +12,7 @@ Usage:
 
 import argparse
 import json
+import os
 import tempfile
 import time
 from pathlib import Path
@@ -96,8 +97,9 @@ def benchmark_embedder(
     device: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Build an isolated ChromaDB PatternStore for `spec` and run all queries."""
+    resolved_device = device or os.environ.get("MIRROR_UI_EMBEDDER_DEVICE") or "cpu"
     cuda_active = False
-    if device == "cuda":
+    if resolved_device.startswith("cuda"):
         try:
             import torch
             if torch.cuda.is_available():
@@ -106,7 +108,7 @@ def benchmark_embedder(
         except Exception:
             cuda_active = False
 
-    embedder = get_embedder(spec, device=device)
+    embedder = get_embedder(spec, device=resolved_device)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
         store = PatternStore(persist_dir=Path(tmp_dir) / "chroma", embedder=embedder)
         store.build(reset=True)
@@ -126,14 +128,14 @@ def benchmark_embedder(
             retrieved_ids.append([h["id"] for h in res.get("results", [])])
 
     metrics = compute_retrieval_metrics(queries, retrieved_ids)
-    peak_vram_mb: Optional[float] = 0.0 if (device or "cpu") == "cpu" else None
+    peak_vram_mb: Optional[float] = 0.0 if resolved_device == "cpu" else None
     if cuda_active:
         import torch
         peak_vram_mb = round(torch.cuda.max_memory_allocated() / (1024 * 1024), 2)
 
     return {
         "embedder": spec,
-        "device": device or "cpu",
+        "device": resolved_device,
         "query_count": len(queries),
         "recall_at_3": metrics["recall_at_3"],
         "mrr": metrics["mrr"],

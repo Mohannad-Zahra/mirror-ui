@@ -16,8 +16,9 @@ import numpy as np
 import pytest
 
 from src.codegen.visual_metrics import (DEFAULT_WEIGHTS, ComparisonResult, MatchResult,
-                                        NodeDiscrepancy, VisualComparator, area, box_from_dict,
-                                        compare_box, iou, match_boxes, scale_boxes, ssim)
+                                        NodeDiscrepancy, TorchDeepMetrics, VisualComparator, area,
+                                        box_from_dict, build_deep_metrics, compare_box, cw_ssim,
+                                        iou, match_boxes, scale_boxes, ssim)
 
 RNG = np.random.default_rng(7)
 
@@ -278,3 +279,93 @@ def test_the_composite_is_the_weighted_mean_of_the_metrics_that_answered():
     no_boxes = comparator.compare(picture(1), picture(1))
     assert no_boxes.metrics["elements"] is None
     assert no_boxes.composite == pytest.approx((1.0 + 0.9 + 0.9) / 3)
+
+
+# --- cw_ssim & TorchDeepMetrics ----------------------------------------------
+
+def test_cw_ssim_identical_shifted_different_and_shape_mismatch():
+    img = picture(4, (64, 64))
+    assert cw_ssim(img, img) == pytest.approx(1.0)
+    assert cw_ssim(img, picture(5, (64, 64))) < 0.6
+
+    # Small 2px translation hurts pixel-wise SSIM more than phase-based CW-SSIM
+    shifted = np.roll(img, shift=2, axis=1)
+    assert cw_ssim(img, shifted) > ssim(img, shifted)
+
+    with pytest.raises(ValueError, match="same size"):
+        cw_ssim(picture(1, (64, 64)), picture(1, (32, 32)))
+
+
+def test_torch_deep_metrics_missing_packages_record_none(monkeypatch):
+    import builtins
+
+    real_import = builtins.__import__
+
+    def _block_optional(name, *args, **kwargs):
+        if name in ("lpips", "open_clip", "dreamsim"):
+            raise ImportError(f"blocked {name}")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", _block_optional)
+    deep = build_deep_metrics(device="cpu")
+    assert isinstance(deep, TorchDeepMetrics)
+
+    result = VisualComparator(deep=deep).decide(picture(1), picture(2))
+    assert result.metrics["lpips"] is None
+    assert result.metrics["clip"] is None
+    assert result.metrics["dreamsim"] is None
+
+
+def test_torch_deep_metrics_with_mocked_backends(monkeypatch):
+    import sys
+    import types
+
+    torch = pytest.importorskip("torch")
+
+    class _FakeLPIPSModel:
+        def to(self, _dev):
+            return self
+
+        def eval(self):
+            return self
+
+        def __call__(self, _a, _b):
+            return torch.tensor(0.25)
+
+    fake_lpips = types.SimpleNamespace(LPIPS=lambda net="alex": _FakeLPIPSModel())
+
+    class _FakeCLIPModel:
+        def to(self, _dev):
+            return self
+
+        def eval(self):
+            return self
+
+        def encode_image(self, x):
+            return torch.ones((x.shape[0], 4), dtype=torch.float32)
+
+    fake_open_clip = types.SimpleNamespace(
+        create_model_and_transforms=lambda *_a, **_kw: (_FakeCLIPModel(), None, lambda img: torch.zeros((3, 224, 224)))
+    )
+
+    class _FakeDreamSimModel:
+        def eval(self):
+            return self
+
+        def __call__(self, _a, _b):
+            return torch.tensor(0.1)
+
+    fake_dreamsim = types.SimpleNamespace(
+        dreamsim=lambda pretrained=True, device="cpu": (_FakeDreamSimModel(), lambda img: torch.zeros((1, 3, 224, 224)))
+    )
+
+    monkeypatch.setitem(sys.modules, "lpips", fake_lpips)
+    monkeypatch.setitem(sys.modules, "open_clip", fake_open_clip)
+    monkeypatch.setitem(sys.modules, "dreamsim", fake_dreamsim)
+
+    deep = build_deep_metrics(device="cpu")
+    img_a = picture(1, (32, 32))
+    img_b = picture(2, (32, 32))
+    assert deep.lpips(img_a, img_b) == pytest.approx(0.75)
+    assert deep.clip(img_a, img_b) == pytest.approx(1.0)
+    assert deep.dreamsim(img_a, img_b) == pytest.approx(0.9)

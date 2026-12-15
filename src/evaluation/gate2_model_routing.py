@@ -29,8 +29,9 @@ from configs.profiles import (
 from src.codegen.rag.embeddings import get_embedder
 from src.codegen.rag.retrieval import RAGRetrievalTool
 from src.codegen.rag.store import PatternStore
+from src.codegen.visual_metrics import build_deep_metrics
 from src.evaluation._pipeline2_helper import evaluate_one_uir_async
-from src.evaluation.person2_eval import _find_paired_image, _mean_non_null
+from src.evaluation.person2_eval import _load_eval_pairs, _mean_non_null
 
 
 def _query_gpu_vram_mb() -> Optional[float]:
@@ -100,14 +101,17 @@ async def run_gate2_ablation_async(
     mock_llm: bool = False,
     render: bool = False,
     images_dir: Optional[Path] = None,
+    manifest_path: Optional[Path] = None,
+    deep_metrics: Optional[Any] = None,
+    enable_deep_metrics: bool = False,
+    device: Optional[str] = None,
     validator: Optional[Any] = None,
     limit: Optional[int] = None,
 ) -> Dict[str, Any]:
-    uir_files = sorted(Path(uir_dir).glob("*.json"))
-    if limit is not None:
-        uir_files = uir_files[:limit]
-    if not uir_files:
-        raise ValueError(f"No UIR JSON files found in {uir_dir}")
+    eval_pairs = _load_eval_pairs(uir_dir, images_dir, manifest_path, limit)
+    resolved_deep = deep_metrics
+    if resolved_deep is None and enable_deep_metrics:
+        resolved_deep = build_deep_metrics(device=device)
 
     arm_reports: List[Dict[str, Any]] = []
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
@@ -120,8 +124,7 @@ async def run_gate2_ablation_async(
         for arm_id in arms:
             cfg = build_gate2_arm_config(arm_id)
             sample_rows: List[Dict[str, Any]] = []
-            for uir_path in uir_files:
-                paired_img = _find_paired_image(uir_path, images_dir)
+            for uir_path, paired_img in eval_pairs:
                 row = await evaluate_one_uir_async(
                     uir_path,
                     profile=cfg["profile"],
@@ -131,6 +134,7 @@ async def run_gate2_ablation_async(
                     render=render,
                     input_image=paired_img,
                     retrieval_tool=retrieval_tool if cfg["use_rag"] else None,
+                    deep_metrics=resolved_deep,
                     validator=validator,
                     work_dir=tmp_path / f"work_{cfg['arm']}",
                 )
@@ -145,17 +149,18 @@ async def run_gate2_ablation_async(
                 "mode": "mock-llm" if mock_llm else "live",
                 "sample_count": n,
                 "compilation_pass_rate": cpr,
-                "mean_ssim": _mean_non_null([r["ssim"] for r in sample_rows]),
-                "mean_element_match": _mean_non_null([r["element_match"] for r in sample_rows]),
-                "mean_clip": _mean_non_null([r["clip"] for r in sample_rows]),
-                "mean_dreamsim": _mean_non_null([r["dreamsim"] for r in sample_rows]),
+                "mean_ssim": _mean_non_null([r.get("ssim") for r in sample_rows]),
+                "mean_cwssim": _mean_non_null([r.get("cw_ssim") for r in sample_rows]),
+                "mean_element_match": _mean_non_null([r.get("element_match") for r in sample_rows]),
+                "mean_clip": _mean_non_null([r.get("clip") for r in sample_rows]),
+                "mean_dreamsim": _mean_non_null([r.get("dreamsim") for r in sample_rows]),
                 "mean_latency_s": round(sum(r["latency_s"] for r in sample_rows) / n, 4),
                 "peak_vram_mb": None if mock_llm else _query_gpu_vram_mb(),
             })
 
     return {
-        "uir_dir": str(uir_dir).replace("\\", "/"),
-        "sample_count": len(uir_files),
+        "uir_dir": str(manifest_path or uir_dir).replace("\\", "/"),
+        "sample_count": len(eval_pairs),
         "mode": "mock-llm" if mock_llm else "live",
         "arms": arm_reports,
     }
@@ -180,22 +185,22 @@ def render_gate2_markdown(report: Dict[str, Any]) -> str:
         "",
         "## Recorded Run Summary",
         "",
-        "| Arm | Configuration | Mode | CPR | Mean SSIM | Element Match | CLIP | DreamSim | Mean Latency (s) | Peak VRAM (MB) |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        "| Arm | Configuration | Mode | CPR | Mean SSIM | Mean CW-SSIM | Element Match | CLIP | DreamSim | Mean Latency (s) | Peak VRAM (MB) |",
+        "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for arm in report.get("arms", []):
         fmt = lambda v: f"{v:.4f}" if isinstance(v, (int, float)) else "N/A"
         lines.append(
             f"| `{arm['arm']}` | {arm['label']} | `{arm['mode']}` | {fmt(arm['compilation_pass_rate'])} | "
-            f"{fmt(arm['mean_ssim'])} | {fmt(arm['mean_element_match'])} | {fmt(arm['mean_clip'])} | "
-            f"{fmt(arm['mean_dreamsim'])} | {arm['mean_latency_s']:.4f} | {fmt(arm['peak_vram_mb'])} |"
+            f"{fmt(arm['mean_ssim'])} | {fmt(arm.get('mean_cwssim'))} | {fmt(arm['mean_element_match'])} | "
+            f"{fmt(arm['mean_clip'])} | {fmt(arm['mean_dreamsim'])} | {arm['mean_latency_s']:.4f} | {fmt(arm['peak_vram_mb'])} |"
         )
     lines.extend([
         "",
         "## Gate 2 Status",
         "",
-        "- Live `(B)` requires a running `--profile laptop` endpoint (`qwen2.5-coder:3b`), and live `(C)`/`(D)` require a `>= 16 GB VRAM` vLLM server serving `Qwen/Qwen2.5-Coder-7B-Instruct-AWQ` + `Qwen/Qwen2.5-Coder-3B-Instruct`.",
-        "- Until live GPU runs execute on all 4 arms with paired visual references, `configs/profiles.py` defaults remain unchanged.",
+        "- Live `(B)` requires a running `--profile laptop` Ollama endpoint (`qwen2.5-coder:3b`), and live `(C)`/`(D)` require a `>= 16 GB VRAM` vLLM server serving `Qwen/Qwen2.5-Coder-7B-Instruct-AWQ` + `Qwen/Qwen2.5-Coder-3B-Instruct`.",
+        "- Live Ollama 3B + vLLM 7B-AWQ (`>= 16 GB VRAM`) + paired Design2Code runs are still required before locking `configs/profiles.py` defaults.",
         "",
         "## Reproducible Commands",
         "",
@@ -213,9 +218,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Benchmark Gate 2 model routing ablation (ISSUE-050).")
     parser.add_argument("--uir-dir", type=Path, default=Path("tests/fixtures/uir_samples"))
     parser.add_argument("--images-dir", type=Path, default=None)
+    parser.add_argument("--manifest", type=Path, default=None)
     parser.add_argument("--arms", nargs="+", default=["A", "B", "C", "D"])
     parser.add_argument("--mock-llm", action="store_true")
     parser.add_argument("--render", action="store_true")
+    parser.add_argument("--enable-deep-metrics", action="store_true")
+    parser.add_argument("--device", type=str, default=None)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--out", type=Path, default=Path("eval_results/gate2.json"))
     parser.add_argument("--md-out", type=Path, default=None)
@@ -227,6 +235,9 @@ def main() -> None:
         mock_llm=args.mock_llm,
         render=args.render,
         images_dir=args.images_dir,
+        manifest_path=args.manifest,
+        enable_deep_metrics=args.enable_deep_metrics,
+        device=args.device,
         limit=args.limit,
     )
     args.out.parent.mkdir(parents=True, exist_ok=True)

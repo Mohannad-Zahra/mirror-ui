@@ -155,7 +155,7 @@ def compare_render(ui_tree: Mapping[str, Any], render_screenshot: Path | str,
         result = comparator.compare(np.zeros((8, 8, 3), np.uint8), np.zeros((8, 8, 3), np.uint8),
                                     reference_boxes=reference_boxes,
                                     candidate_boxes=candidate_boxes)
-        metrics = {k: (None if k in ("ssim", "lpips", "clip", "dreamsim") else v)
+        metrics = {k: (None if k in ("ssim", "cw_ssim", "lpips", "clip", "dreamsim") else v)
                    for k, v in result.metrics.items()}
         available = {k: v for k, v in metrics.items() if v is not None}
         total = sum(result.weights.get(k, 0.0) for k in available) or 1.0

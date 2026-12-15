@@ -277,6 +277,73 @@ def ssim(reference: np.ndarray, candidate: np.ndarray, *, sigma: float = 1.5) ->
     return float(np.clip(np.mean(numerator / denominator), -1.0, 1.0))
 
 
+def _gabor_bank_2d(
+    height: int,
+    width: int,
+    *,
+    orientations: int,
+    scales: int,
+) -> List[np.ndarray]:
+    """Build a 2D frequency-domain log-Gabor filter bank."""
+    fy = np.fft.fftfreq(height)[:, None]
+    fx = np.fft.fftfreq(width)[None, :]
+    radius = np.hypot(fx, fy)
+    theta = np.arctan2(fy, fx)
+
+    # Avoid log(0) at DC and zero out the DC component explicitly.
+    safe_radius = np.where(radius > 0.0, radius, 1.0)
+    sigma_f = 0.55
+    sigma_theta = math.pi / max(orientations, 1) / 1.2
+
+    filters: List[np.ndarray] = []
+    for s in range(scales):
+        center_freq = 0.35 / (2.0 ** s)
+        radial = np.exp(-0.5 * (np.log(safe_radius / center_freq) / math.log(sigma_f)) ** 2)
+        radial[0, 0] = 0.0
+        for o in range(orientations):
+            angle = o * math.pi / max(orientations, 1)
+            dtheta = np.arctan2(np.sin(theta - angle), np.cos(theta - angle))
+            angular = np.exp(-0.5 * (dtheta / sigma_theta) ** 2)
+            filters.append(radial * angular)
+    return filters
+
+
+def cw_ssim(
+    reference: np.ndarray,
+    candidate: np.ndarray,
+    *,
+    orientations: int = 4,
+    scales: int = 3,
+    k: float = 0.01,
+) -> float:
+    """Complex Wavelet SSIM (Sampat et al. 2009) using a 2D log-Gabor filter bank."""
+    a = to_gray(np.asarray(reference))
+    b = to_gray(np.asarray(candidate))
+    if a.shape != b.shape:
+        raise ValueError(f"CW-SSIM needs two images of the same size, got {a.shape} and {b.shape}")
+
+    fa = np.fft.fft2(a)
+    fb = np.fft.fft2(b)
+
+    from scipy.ndimage import uniform_filter
+
+    win = max(3, min(7, min(a.shape)))
+    scores: List[float] = []
+    for filt in _gabor_bank_2d(a.shape[0], a.shape[1], orientations=orientations, scales=scales):
+        ca = np.fft.ifft2(fa * filt)
+        cb = np.fft.ifft2(fb * filt)
+        cross = ca * np.conj(cb)
+        cross_re = uniform_filter(cross.real, size=win, mode="nearest")
+        cross_im = uniform_filter(cross.imag, size=win, mode="nearest")
+        mag_cross = np.hypot(cross_re, cross_im)
+        pow_a = uniform_filter(ca.real ** 2 + ca.imag ** 2, size=win, mode="nearest")
+        pow_b = uniform_filter(cb.real ** 2 + cb.imag ** 2, size=win, mode="nearest")
+        subband = (2.0 * mag_cross + k) / (pow_a + pow_b + k)
+        scores.append(float(np.mean(subband)))
+
+    return float(np.clip(np.mean(scores) if scores else 1.0, 0.0, 1.0))
+
+
 def _box_blur(image: np.ndarray, size: int) -> np.ndarray:   # pragma: no cover - fallback only
     kernel = np.ones((size, size), dtype=np.float32) / (size * size)
     padded = np.pad(image, size // 2, mode="edge")
@@ -302,6 +369,106 @@ class DeepMetrics(Protocol):
     def clip(self, reference: np.ndarray, candidate: np.ndarray) -> float: ...
 
     def dreamsim(self, reference: np.ndarray, candidate: np.ndarray) -> float: ...
+
+
+class TorchDeepMetrics:
+    """Lazy-loading PyTorch implementation of ``DeepMetrics`` (LPIPS, CLIP, DreamSim)."""
+
+    def __init__(self, device: Optional[str] = None) -> None:
+        if device is not None:
+            self.device = device
+        else:
+            try:
+                import torch
+
+                self.device = "cuda" if torch.cuda.is_available() else "cpu"
+            except ImportError:
+                self.device = "cpu"
+        self._lpips_model: Optional[object] = None
+        self._clip_bundle: Optional[Tuple[object, object]] = None
+        self._dreamsim_bundle: Optional[Tuple[object, object]] = None
+
+    @staticmethod
+    def _to_pil(image: np.ndarray):
+        from PIL import Image
+
+        arr = np.asarray(image)
+        if arr.dtype.kind == "f":
+            peak = float(np.nanmax(arr)) if arr.size else 0.0
+            scale = 255.0 if peak <= 1.5 else 1.0
+            arr = np.clip(arr * scale, 0, 255).astype(np.uint8)
+        else:
+            arr = arr.astype(np.uint8)
+        if arr.ndim == 2:
+            arr = np.stack([arr, arr, arr], axis=-1)
+        return Image.fromarray(arr[:, :, :3])
+
+    def _to_lpips_tensor(self, image: np.ndarray):
+        import torch
+
+        arr = np.asarray(image, dtype=np.float32)
+        if arr.ndim == 2:
+            arr = np.stack([arr, arr, arr], axis=-1)
+        arr = arr[:, :, :3]
+        peak = float(np.nanmax(arr)) if arr.size else 0.0
+        if peak > 1.5:
+            arr = arr / 255.0
+        arr = arr * 2.0 - 1.0
+        tensor = torch.from_numpy(arr.transpose(2, 0, 1)).unsqueeze(0)
+        return tensor.to(self.device)
+
+    def lpips(self, reference: np.ndarray, candidate: np.ndarray) -> float:
+        import lpips as lpips_pkg
+        import torch
+
+        if self._lpips_model is None:
+            model = lpips_pkg.LPIPS(net="alex")
+            self._lpips_model = model.to(self.device).eval()
+        with torch.no_grad():
+            dist = self._lpips_model(
+                self._to_lpips_tensor(reference),
+                self._to_lpips_tensor(candidate),
+            )
+        return float(np.clip(1.0 - float(dist.item()), 0.0, 1.0))
+
+    def clip(self, reference: np.ndarray, candidate: np.ndarray) -> float:
+        import open_clip
+        import torch
+
+        if self._clip_bundle is None:
+            model, _, preprocess = open_clip.create_model_and_transforms(
+                "ViT-B-32", pretrained="laion2b_s34b_b79k"
+            )
+            self._clip_bundle = (model.to(self.device).eval(), preprocess)
+        model, preprocess = self._clip_bundle
+        img_a = preprocess(self._to_pil(reference)).unsqueeze(0).to(self.device)
+        img_b = preprocess(self._to_pil(candidate)).unsqueeze(0).to(self.device)
+        with torch.no_grad():
+            feat_a = model.encode_image(img_a)
+            feat_b = model.encode_image(img_b)
+            feat_a = feat_a / feat_a.norm(dim=-1, keepdim=True)
+            feat_b = feat_b / feat_b.norm(dim=-1, keepdim=True)
+            cos = float((feat_a * feat_b).sum().item())
+        return float(np.clip((cos + 1.0) / 2.0, 0.0, 1.0))
+
+    def dreamsim(self, reference: np.ndarray, candidate: np.ndarray) -> float:
+        import dreamsim as dreamsim_pkg
+        import torch
+
+        if self._dreamsim_bundle is None:
+            model, preprocess = dreamsim_pkg.dreamsim(pretrained=True, device=self.device)
+            self._dreamsim_bundle = (model.eval(), preprocess)
+        model, preprocess = self._dreamsim_bundle
+        img_a = preprocess(self._to_pil(reference)).to(self.device)
+        img_b = preprocess(self._to_pil(candidate)).to(self.device)
+        with torch.no_grad():
+            dist = model(img_a, img_b)
+        return float(np.clip(1.0 - float(dist.item()), 0.0, 1.0))
+
+
+def build_deep_metrics(device: Optional[str] = None) -> TorchDeepMetrics:
+    """Factory for the default ``TorchDeepMetrics`` backend."""
+    return TorchDeepMetrics(device=device)
 
 
 UNAVAILABLE = "unavailable"
@@ -408,7 +575,10 @@ class VisualComparator:
         candidate = np.asarray(candidate)
         matching = match_boxes(reference_boxes or {}, candidate_boxes or {})
 
-        metrics: Dict[str, Optional[float]] = {"ssim": ssim(reference, candidate)}
+        metrics: Dict[str, Optional[float]] = {
+            "ssim": ssim(reference, candidate),
+            "cw_ssim": cw_ssim(reference, candidate),
+        }
         if reference_boxes and candidate_boxes:
             metrics["elements"] = matching.score
         else:

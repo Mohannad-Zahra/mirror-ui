@@ -163,6 +163,7 @@ async def evaluate_one_uir_async(
         files = dict(syntax_out.files)
 
     ssim_score: Optional[float] = None
+    cw_ssim_score: Optional[float] = None
     element_match_score: Optional[float] = None
     lpips_score: Optional[float] = None
     clip_score: Optional[float] = None
@@ -215,6 +216,7 @@ async def evaluate_one_uir_async(
 
             metrics = final_state["visual_metrics"]
             ssim_score = metrics.get("ssim")
+            cw_ssim_score = metrics.get("cw_ssim")
             element_match_score = metrics.get("elements")
             lpips_score = metrics.get("lpips")
             clip_score = metrics.get("clip")
@@ -242,6 +244,7 @@ async def evaluate_one_uir_async(
         "files_generated": len(files),
         "generation_failures": len(gen_res.failures),
         "ssim": ssim_score,
+        "cw_ssim": cw_ssim_score,
         "element_match": element_match_score,
         "lpips": lpips_score,
         "clip": clip_score,
