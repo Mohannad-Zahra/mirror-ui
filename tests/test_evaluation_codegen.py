@@ -8,7 +8,7 @@ import pytest
 from configs.profiles import BENCHMARK_MODEL_HEAVY, BENCHMARK_MODEL_LIGHT
 from src.codegen.ingestion import ingest_ui_tree
 from src.codegen.rag.embeddings import get_embedder
-from src.evaluation._pipeline2_helper import evaluate_one_uir
+from src.evaluation._pipeline2_helper import evaluate_one_uir, has_babel_parser
 from src.evaluation.gate1_embeddings import (
     apply_gate1_decision,
     compute_retrieval_metrics,
@@ -149,3 +149,39 @@ def test_gate2_arm_configs_and_mock_ablation():
     )
     assert len(ablation["arms"]) == 4
     assert all(a["compilation_pass_rate"] == pytest.approx(1.0) for a in ablation["arms"])
+
+
+def test_person2_eval_live_babel_manifest_and_cwssim_aggregation(monkeypatch, tmp_path):
+    assert has_babel_parser(), "tools/node_modules/@babel/parser should be installed"
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(
+        json.dumps([{"id": "login", "uir": str(UIR_SAMPLES_DIR / "01_login_form.json"), "image": None}]),
+        encoding="utf-8",
+    )
+
+    async def _fake_eval_one(uir_path, **kwargs):
+        return {
+            "sample": Path(uir_path).name,
+            "compiled": True,
+            "validation_status": "valid",
+            "files_generated": 2,
+            "generation_failures": 0,
+            "ssim": 0.8,
+            "cw_ssim": 0.92,
+            "element_match": 0.85,
+            "lpips": 0.75,
+            "clip": 0.88,
+            "dreamsim": 0.9,
+            "composite": 0.86,
+            "iterations": 1,
+            "latency_s": 0.1,
+            "render_error": None,
+        }
+
+    monkeypatch.setattr("src.evaluation.person2_eval.evaluate_one_uir_async", _fake_eval_one)
+    report = run_person2_eval(manifest_path=manifest_path, mock_llm=True, use_rag=False)
+    assert report["sample_count"] == 1
+    assert report["mean_ssim"] == pytest.approx(0.8)
+    assert report["mean_cwssim"] == pytest.approx(0.92)
+    assert report["mean_lpips"] == pytest.approx(0.75)
+    assert report["mean_dreamsim"] == pytest.approx(0.9)

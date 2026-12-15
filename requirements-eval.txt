@@ -1,0 +1,5 @@
+# Optional learned visual evaluation metrics (ISSUE-045)
+-r requirements-codegen.txt
+open_clip_torch>=2.24.0
+lpips>=0.1.4
+dreamsim>=0.2.1
