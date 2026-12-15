@@ -7,10 +7,12 @@ from dataclasses import dataclass
 
 import pytest
 
-from src.codegen.codegen_agent import (MAX_RAG_EXAMPLES, MAX_SUBTREE_CHARS, OUTPUT_INSTRUCTIONS,
-                                       SYSTEM_PROMPT, _KEEP_FIELDS, build_codegen_prompt,
-                                       clean_model_output, generate_jsx, generate_jsx_async,
-                                       openai_chat, prompt_text, role_for, slim_uir)
+from src.codegen.codegen_agent import (MAX_PARENT_CODE_CHARS, MAX_PROMPT_CHARS, MAX_RAG_EXAMPLES,
+                                       MAX_SUBTREE_CHARS, MAX_TOTAL_RAG_CHARS, OUTPUT_INSTRUCTIONS,
+                                       SYSTEM_PROMPT, _KEEP_FIELDS, _truncate_parent_code, _uir_json,
+                                       build_codegen_prompt, clean_model_output, generate_jsx,
+                                       generate_jsx_async, max_prompt_chars, openai_chat,
+                                       prompt_text, role_for, slim_uir)
 
 
 def node(id, type, text=None, children=(), **extra):
@@ -282,6 +284,62 @@ class TestAsyncPath:
         asyncio.run(generate_jsx_async(SIGN_UP, chat=fake_chat, parent_code=PARENT_CODE))
         sync_messages = build_codegen_prompt(SIGN_UP, parent_code=PARENT_CODE)
         assert captured["messages"] == sync_messages
+
+
+# ---------------------------------------------------------------- prompt budgeting (#128)
+class TestPromptBudgeting:
+    def test_max_prompt_chars_reads_env_override(self):
+        assert max_prompt_chars({}) == MAX_PROMPT_CHARS
+        assert max_prompt_chars({"MIRROR_UI_MAX_PROMPT_CHARS": "4500"}) == 4500
+        with pytest.raises(ValueError):
+            max_prompt_chars({"MIRROR_UI_MAX_PROMPT_CHARS": "0"})
+
+    def test_truncate_parent_code_line_boundary_and_single_line_fallback(self):
+        short = "export default function A() { return <div />; }"
+        assert _truncate_parent_code(short, max_chars=200) == short
+
+        multi = "\n".join(f"const line_{i} = {i};" for i in range(40))
+        truncated = _truncate_parent_code(multi, max_chars=120)
+        assert len(truncated) <= 120
+        assert truncated.endswith("// ... parent code truncated")
+        assert "const line_0 = 0;" in truncated
+
+        one_long_line = "x" * 200
+        fallback = _truncate_parent_code(one_long_line, max_chars=80)
+        assert len(fallback) <= 80
+        assert fallback.endswith("// ... parent code truncated")
+
+    def test_uir_json_respects_custom_max_chars(self):
+        deep = node("root", "container", children=[
+            node(f"c{i}", "button", f"Button {i}", children=[node(f"gc{i}", "text_block", f"Sub {i}")])
+            for i in range(15)
+        ])
+        out = _uir_json(deep, max_chars=600)
+        parsed = json.loads(out)
+        assert len(out) <= 600
+        assert "_note" in parsed
+
+    def test_build_codegen_prompt_enforces_total_rag_cap(self):
+        ex1 = "A" * 1600
+        ex2 = "B" * 1600  # cumulative 3200 > MAX_TOTAL_RAG_CHARS (3000)
+        user = build_codegen_prompt(SIGN_UP, rag_examples=[ex1, ex2])[1]["content"]
+        assert ex1 in user
+        assert ex2 not in user
+
+    def test_build_codegen_prompt_truncates_parent_code(self):
+        long_parent = "\n".join(f"const line_{i} = 'value_{i}';" for i in range(250))
+        assert len(long_parent) > MAX_PARENT_CODE_CHARS
+        user = build_codegen_prompt(SIGN_UP, parent_code=long_parent)[1]["content"]
+        assert "// ... parent code truncated" in user
+
+    def test_build_codegen_prompt_single_pass_drops_rag_then_shrinks_parent(self, monkeypatch):
+        monkeypatch.setenv("MIRROR_UI_MAX_PROMPT_CHARS", "3200")
+        big_parent = "\n".join(f"const p_{i} = {i};" for i in range(100))
+        big_rag = "R" * 1500
+        msgs = build_codegen_prompt(SIGN_UP, parent_code=big_parent, rag_examples=[big_rag])
+        user = msgs[1]["content"]
+        assert "## Reference examples" not in user
+        assert "// ... parent code truncated" in user
 
 
 # ---------------------------------------------------------------- live model (skipped unless a server is set)

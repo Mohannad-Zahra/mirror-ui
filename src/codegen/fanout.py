@@ -336,25 +336,43 @@ class FileAssemblyTool:
         assembled = parent_code if parent_code is not None else ""
         warnings: List[str] = []
 
-        present = {name for name, _ in _IMPORT_LINE.findall(assembled)}
-        imports: List[str] = []
+        expected_specs: Dict[str, str] = {}
+        failed_names: set[str] = set()
         missing: List[str] = []
         for child in children:
             cid = node_id(child)
             name = child.get("component_name") or component_name(child)
             if cid not in child_code:
+                failed_names.add(name)
                 continue  # failed child: nothing to import
             if not self._references(assembled, name):
                 missing.append(name)
-            if name in present:
-                continue
             target = child_paths.get(cid)
-            if target:
-                spec = target if target.startswith(".") else "./" + target
-            else:
-                spec = f"./{name}"
-            imports.append(f'import {name} from "{spec}";')
-            present.add(name)
+            spec = (target if target.startswith(".") else "./" + target) if target else f"./{name}"
+            expected_specs[name] = spec
+
+        def _rewrite_import(match: re.Match[str]) -> str:
+            name, spec = match.group(1), match.group(2)
+            if not spec.startswith("./"):
+                return match.group(0)
+            if name in expected_specs:
+                target_spec = expected_specs[name]
+                if spec != target_spec:
+                    warnings.append(f"rewrote import `{name}` from `{spec}` to `{target_spec}`")
+                return f'import {name} from "{target_spec}";'
+            if name in failed_names:
+                warnings.append(f"replaced failed child import `{name}` with no-op stub")
+                return f"const {name} = () => null; // fallback for failed child"
+            return match.group(0)
+
+        assembled = _IMPORT_LINE.sub(_rewrite_import, assembled)
+
+        present = {name for name, _ in _IMPORT_LINE.findall(assembled)}
+        imports = [
+            f'import {name} from "{spec}";'
+            for name, spec in expected_specs.items()
+            if name not in present
+        ]
 
         if imports:
             assembled = self._insert_imports(assembled, imports)

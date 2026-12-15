@@ -354,3 +354,6 @@ def test_missing_app_entrypoint_counts_as_compilation_failure(monkeypatch, tmp_p
     assert report["compilation_pass_rate"] == pytest.approx(0.0)
     assert report["sample_results"][0]["compiled"] is False
     assert report["sample_results"][0]["validation_status"] == "missing_entrypoint"
+    assert report["sample_results"][0]["generation_failures"] >= 1
+    assert isinstance(report["sample_results"][0]["generation_errors"], dict)
+    assert len(report["sample_results"][0]["generation_errors"]) == report["sample_results"][0]["generation_failures"]

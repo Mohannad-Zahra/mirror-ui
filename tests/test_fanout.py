@@ -634,3 +634,40 @@ def test_component_entries_are_passed_through():
     run(generate_tree(THREE_CARDS, rec, component_entries=entries))
     prompt = next(c[2][-1]["content"] for c in rec.calls if c[1] == "card_a")
     assert "Write the reusable component `ProductCard`" in prompt
+
+
+def test_assembly_rewrites_wrong_relative_import_path():
+    parent = (
+        'import React from "react";\n'
+        'import CardA from "./CardA";\n'
+        "export default function S(){ return <div><CardA /></div>; }"
+    )
+    out = FileAssemblyTool().run(
+        {"id": "s", "component_name": "S"},
+        parent,
+        [card("a") | {"component_name": "CardA"}],
+        child_code={"a": "export default function CardA(){}"},
+        child_paths={"a": "./components/CardA"},
+    )
+    assert 'import React from "react";' in out["code"]
+    assert 'import CardA from "./components/CardA";' in out["code"]
+    assert 'from "./CardA"' not in out["code"]
+    assert out["imports"] == []
+    assert any("rewrote import `CardA`" in w for w in out["warnings"])
+
+
+def test_assembly_replaces_failed_child_relative_import_with_noop_stub():
+    parent = (
+        'import CardA from "./CardA";\n'
+        "export default function S(){ return <div><CardA /></div>; }"
+    )
+    out = FileAssemblyTool().run(
+        {"id": "s", "component_name": "S"},
+        parent,
+        [card("a") | {"component_name": "CardA"}],
+        child_code={},
+    )
+    assert 'import CardA from "./CardA"' not in out["code"]
+    assert "const CardA = () => null; // fallback for failed child" in out["code"]
+    assert out["imports"] == []
+    assert any("CardA" in w and "no-op stub" in w for w in out["warnings"])
