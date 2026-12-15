@@ -209,6 +209,31 @@ def test_fetch_rico_pairs_manifest_and_markdown_render(tmp_path):
     assert loaded_samples[0][0] == "0000"
     assert loaded_samples[0][2].exists()
 
+    # Also verify direct HF parquet row extraction (top-level bounds/klass/children/screenshot)
+    parquet_rows = [
+        {
+            "screenshot": Image.new("RGB", (1440, 2560), color="white"),
+            "klass": "PhoneWindow$DecorView",
+            "bounds": [0, 0, 1440, 2560],
+            "children": [
+                {
+                    "bounds": [[0, 84, 1440, 280], [100, 300, 500, 420]],
+                    "component_label": [18, 3],
+                    "klass": ["Toolbar", "Button"],
+                }
+            ],
+        }
+    ]
+    parquet_dir = tmp_path / "rico_parquet"
+    parquet_manifest = fetch_rico_pairs(out_dir=parquet_dir, limit=1, rows=parquet_rows)
+    assert len(parquet_manifest) == 1
+    from src.calibration.rico import load_rico_sample
+
+    parsed = load_rico_sample(Path(parquet_manifest[0]["annotation"]))
+    assert parsed is not None
+    elements, _, _ = parsed
+    assert len(elements) >= 3
+
     md = render_stage2a_iou_markdown(
         {
             "sample_count": 2,

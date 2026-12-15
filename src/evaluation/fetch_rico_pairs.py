@@ -51,25 +51,79 @@ def _extract_image(row: Mapping[str, Any]) -> Optional[Image.Image]:
     return None
 
 
+def _build_parquet_group_node(group: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    bounds_list = group.get("bounds")
+    if not isinstance(bounds_list, list) or not bounds_list:
+        return None
+    # Already a normal node dict whose bounds is [l, t, r, b]
+    if isinstance(bounds_list[0], (int, float)) and len(bounds_list) == 4:
+        return dict(group)
+
+    labels = group.get("component_label") or []
+    klasses = group.get("klass") or []
+    children: List[Dict[str, Any]] = []
+    for idx, b in enumerate(bounds_list):
+        if not isinstance(b, (list, tuple)) or len(b) != 4:
+            continue
+        lbl = labels[idx] if idx < len(labels) else None
+        kl = klasses[idx] if idx < len(klasses) else None
+        comp_label = str(lbl) if lbl is not None else str(kl or "container")
+        children.append(
+            {
+                "bounds": [int(v) for v in b],
+                "componentLabel": comp_label,
+                "children": [],
+            }
+        )
+    if not children:
+        return None
+
+    group_bounds = [
+        min(c["bounds"][0] for c in children),
+        min(c["bounds"][1] for c in children),
+        max(c["bounds"][2] for c in children),
+        max(c["bounds"][3] for c in children),
+    ]
+    return {
+        "bounds": group_bounds,
+        "componentLabel": "Group",
+        "children": children,
+    }
+
+
 def _extract_annotation(row: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     raw = None
     for key in _ANNOTATION_KEYS:
         if key in row and row[key] is not None:
             raw = row[key]
             break
-    if raw is None:
-        return None
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except json.JSONDecodeError:
+    if raw is not None:
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except json.JSONDecodeError:
+                return None
+        if not isinstance(raw, dict):
             return None
-    if not isinstance(raw, dict):
+        root = raw.get("activity", {}).get("root", raw)
+        if not isinstance(root, dict) or not isinstance(root.get("bounds"), list):
+            return None
+        return raw
+
+    root_bounds = row.get("bounds")
+    if not isinstance(root_bounds, (list, tuple)) or len(root_bounds) != 4:
         return None
-    root = raw.get("activity", {}).get("root", raw)
-    if not isinstance(root, dict) or not isinstance(root.get("bounds"), list):
-        return None
-    return raw
+    children: List[Dict[str, Any]] = []
+    for ch in row.get("children") or []:
+        if isinstance(ch, Mapping):
+            node = _build_parquet_group_node(ch)
+            if node is not None:
+                children.append(node)
+    return {
+        "bounds": [int(v) for v in root_bounds],
+        "componentLabel": str(row.get("klass") or row.get("componentLabel") or "container"),
+        "children": children,
+    }
 
 
 def iter_rico_hf_rows(
@@ -80,8 +134,8 @@ def iter_rico_hf_rows(
     from datasets import load_dataset
 
     return load_dataset(
-        dataset_id,
-        data_files=data_file,
+        "parquet",
+        data_files=f"hf://datasets/{dataset_id}/{data_file}",
         split="train",
         streaming=True,
     )
