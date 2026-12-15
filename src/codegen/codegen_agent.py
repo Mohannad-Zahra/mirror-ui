@@ -25,9 +25,10 @@ output does not match vLLM's `hermes` parser (unified spec, section on CodeGenAg
 """
 
 import json
+import os
 import re
 import urllib.request
-from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Union
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, Optional, Union
 
 from src.codegen.rag.retrieval import format_few_shot
 
@@ -47,8 +48,23 @@ _SHALLOW_FIELDS = ("id", "type", "text", "component", "items")
 # Context budget. Dropping fields shrinks a typical subtree ~10x, but Design2Code pages have deep
 # trees, and the fan-out step (ISSUE-034) re-sends parent code with every child.
 MAX_SUBTREE_CHARS = 6000
+MAX_PARENT_CODE_CHARS = 2500
 MAX_RAG_EXAMPLES = 3
 MAX_RAG_EXAMPLE_CHARS = 2500
+MAX_TOTAL_RAG_CHARS = 3000
+MAX_PROMPT_CHARS = 9000
+
+
+def max_prompt_chars(env: Optional[Mapping[str, str]] = None) -> int:
+    """Total character budget for one CodeGen prompt (override via MIRROR_UI_MAX_PROMPT_CHARS)."""
+    source = os.environ if env is None else env
+    raw = (source.get("MIRROR_UI_MAX_PROMPT_CHARS") or "").strip()
+    if not raw:
+        return MAX_PROMPT_CHARS
+    value = int(raw)
+    if value <= 0:
+        raise ValueError(f"MIRROR_UI_MAX_PROMPT_CHARS must be positive, got {raw!r}")
+    return value
 
 # Semantic UIR labels -> Tailwind. Given to the model as a table so every call maps labels the same way.
 TAILWIND_MAP = {
@@ -116,7 +132,7 @@ def slim_uir(node: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def _uir_json(subtree: Dict[str, Any]) -> str:
+def _uir_json(subtree: Dict[str, Any], max_chars: int = MAX_SUBTREE_CHARS) -> str:
     """`slim_uir` serialized, degraded if it still blows the context budget.
 
     Degradation drops whole children from the end (never slices the string, which would hand the
@@ -124,7 +140,7 @@ def _uir_json(subtree: Dict[str, Any]) -> str:
     without them the model cannot write the `items.map(...)` expression for a component list.
     """
     text = json.dumps(slim_uir(subtree), indent=2, ensure_ascii=False)
-    if len(text) <= MAX_SUBTREE_CHARS:
+    if len(text) <= max_chars:
         return text
 
     shallow = {k: v for k, v in slim_uir(subtree).items() if k != "children"}
@@ -141,7 +157,7 @@ def _uir_json(subtree: Dict[str, Any]) -> str:
             candidate["_note"] = ("children are shown without their grandchildren to fit the "
                                   "context window")
         text = json.dumps(candidate, indent=2, ensure_ascii=False)
-        if len(text) <= MAX_SUBTREE_CHARS:
+        if len(text) <= max_chars:
             return text
         kids.pop()
         dropped += 1
@@ -149,6 +165,28 @@ def _uir_json(subtree: Dict[str, Any]) -> str:
     note = (f"all {dropped} children omitted to fit the context window" if dropped
             else "no children to render")
     return json.dumps(dict(shallow, _note=note), indent=2, ensure_ascii=False)
+
+
+def _truncate_parent_code(parent_code: str, max_chars: int = MAX_PARENT_CODE_CHARS) -> str:
+    """Truncate parent JSX at a line boundary (with char-slice fallback for long single lines)."""
+    text = parent_code.strip()
+    if len(text) <= max_chars:
+        return text
+    marker = "// ... parent code truncated"
+    if max_chars <= len(marker) + 1:
+        return text[:max(0, max_chars)]
+    budget = max_chars - len(marker) - 1
+    kept: List[str] = []
+    used = 0
+    for line in text.splitlines():
+        extra = len(line) + (1 if kept else 0)
+        if used + extra > budget:
+            break
+        kept.append(line)
+        used += extra
+    if not kept:
+        return text[:budget] + "\n" + marker
+    return "\n".join(kept) + "\n" + marker
 
 
 # --- prompt assembly ---------------------------------------------------------
@@ -199,32 +237,78 @@ def build_codegen_prompt(subtree: Dict[str, Any], parent_code: Optional[str] = N
         if name:
             task += (f" Name the function `{name}` and end the file with `export default {name};`.")
 
-    sections = [f"## Task\n{task}",
-                "## UIR\n```json\n" + _uir_json(subtree) + "\n```"]
-    if parent_code:
-        sections.append("## Parent component (already generated; your component is rendered inside it)\n"
-                        "```jsx\n" + parent_code.strip() + "\n```")
+    task_section = f"## Task\n{task}"
+    output_section = "## Output format\n" + OUTPUT_INSTRUCTIONS
 
     kids = [c for c in (children or []) if c.get("component_name")]
+    children_section: Optional[str] = None
     if kids:
         lines = [f"- `{c['component_name']}` for node `{c.get('id')}`"
                  + (f" (type: {c['type']})" if c.get("type") else "")
                  + (f", text: {str(c['text'])!r}" if c.get("text") else "")
                  for c in kids]
-        sections.append(
+        children_section = (
             "## Children (generated separately)\n"
             "Each child below is written by its own call. Render every one of them as "
             "`<ComponentName />` inside your JSX, in this order. Do not re-implement a child, do "
             "not inline its markup, and do not import it — the imports are added afterwards.\n"
-            + "\n".join(lines))
+            + "\n".join(lines)
+        )
 
-    examples = [str(_example_text(e))[:MAX_RAG_EXAMPLE_CHARS]
-                for e in list(rag_examples)[:MAX_RAG_EXAMPLES]]
-    examples = [e for e in examples if e.strip()]
+    raw_examples = [str(_example_text(e))[:MAX_RAG_EXAMPLE_CHARS]
+                    for e in list(rag_examples)[:MAX_RAG_EXAMPLES]]
+    examples: List[str] = []
+    rag_total = 0
+    for ex in raw_examples:
+        if not ex.strip():
+            continue
+        if rag_total + len(ex) > MAX_TOTAL_RAG_CHARS:
+            break
+        examples.append(ex)
+        rag_total += len(ex)
+
+    parent_text = _truncate_parent_code(parent_code) if parent_code else ""
+
+    def _parent_section(code: str) -> str:
+        return ("## Parent component (already generated; your component is rendered inside it)\n"
+                "```jsx\n" + code + "\n```")
+
+    def _rag_section(exs: List[str]) -> str:
+        return "## Reference examples\n" + "\n\n".join(exs)
+
+    uir_wrapper_len = len("## UIR\n```json\n\n```")
+
+    def _fixed_chars(p_text: str, exs: List[str]) -> int:
+        parts = [SYSTEM_PROMPT, task_section, output_section]
+        if children_section:
+            parts.append(children_section)
+        if p_text:
+            parts.append(_parent_section(p_text))
+        if exs:
+            parts.append(_rag_section(exs))
+        return sum(len(p) for p in parts) + uir_wrapper_len + 2 * len(parts)
+
+    prompt_budget = max_prompt_chars()
+    if prompt_budget - _fixed_chars(parent_text, examples) < 500 and examples:
+        examples = []
+    if prompt_budget - _fixed_chars(parent_text, examples) < 500 and parent_text:
+        base_without_parent = _fixed_chars("", examples)
+        parent_budget = prompt_budget - base_without_parent - 500 - len(_parent_section("")) - 2
+        parent_text = (_truncate_parent_code(parent_code, max_chars=parent_budget)
+                       if parent_code and parent_budget > 0 else "")
+
+    fixed_chars = _fixed_chars(parent_text, examples)
+    remaining_uir = max(500, min(MAX_SUBTREE_CHARS, prompt_budget - fixed_chars))
+
+    sections = [task_section,
+                "## UIR\n```json\n" + _uir_json(subtree, max_chars=remaining_uir) + "\n```"]
+    if parent_text:
+        sections.append(_parent_section(parent_text))
+    if children_section:
+        sections.append(children_section)
     if examples:
-        sections.append("## Reference examples\n" + "\n\n".join(examples))
-
-    sections.append("## Output format\n" + OUTPUT_INSTRUCTIONS)
+        sections.append(_rag_section(examples))
+    sections.append(output_section)
 
     return [{"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": "\n\n".join(sections)}]

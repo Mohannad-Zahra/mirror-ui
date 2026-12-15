@@ -30,6 +30,7 @@ CLI smoke test (works once the server is running):
 
 import asyncio
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -105,6 +106,27 @@ def _reject_tool_payload(payload: Mapping) -> None:
         raise LLMError("refusing to send a tool-calling payload: code agents emit plain text")
 
 
+_CONTEXT_LIMIT_PATTERNS = (
+    re.compile(r"maximum context length is (\d+) tokens.*?\((\d+) in the messages", re.I | re.S),
+    re.compile(r"maximum context length is (\d+) tokens.*?(\d+) input tokens", re.I | re.S),
+    re.compile(r"maximum context length is (\d+) tokens.*?messages resulted in (\d+) tokens", re.I | re.S),
+    re.compile(r"context length (?:is|of) (\d+).*?(\d+) (?:prompt|input) tokens", re.I | re.S),
+)
+_OLLAMA_CONTEXT_PATTERN = re.compile(r"(\d+)\s+(?:prompt\s+)?tokens\s*>\s*(\d+)\s+context", re.I)
+
+
+def _parse_context_limit_error(body_text: str) -> Optional[Tuple[int, int]]:
+    """Extract (max_context, prompt_tokens) from a vLLM/OpenAI/Ollama 400 context-limit error."""
+    for pattern in _CONTEXT_LIMIT_PATTERNS:
+        m = pattern.search(body_text)
+        if m:
+            return int(m.group(1)), int(m.group(2))
+    m = _OLLAMA_CONTEXT_PATTERN.search(body_text)
+    if m:
+        return int(m.group(2)), int(m.group(1))
+    return None
+
+
 class LLMRouter:
     """Routes `role -> ModelRoute` and runs chat completions against it."""
 
@@ -174,7 +196,9 @@ class LLMRouter:
         url = f"{route.base_url.rstrip('/')}/chat/completions"
 
         last_error: Optional[LLMError] = None
-        for attempt in range(self.retries + 1):
+        context_retried = False
+        attempt = 0
+        while True:
             started = time.perf_counter()
             try:
                 status, raw = await asyncio.to_thread(self._transport, url, body, headers, self.timeout)
@@ -185,12 +209,24 @@ class LLMRouter:
             else:
                 if 200 <= status < 300:
                     return self._parse(role, route, raw, started)
-                text = raw.decode("utf-8", "replace")[:400]
-                last_error = LLMResponseError(f"HTTP {status} from {url}: {text}")
+                full_text = raw.decode("utf-8", "replace")
+                if status == 400 and not context_retried:
+                    parsed = _parse_context_limit_error(full_text)
+                    if parsed is not None:
+                        max_context, prompt_tokens = parsed
+                        if max_context - prompt_tokens >= 256:
+                            safe_max_tokens = max(256, max_context - prompt_tokens - 64)
+                            payload["max_tokens"] = safe_max_tokens
+                            body = json.dumps(payload).encode("utf-8")
+                            context_retried = True
+                            continue
+                last_error = LLMResponseError(f"HTTP {status} from {url}: {full_text[:400]}")
                 if status < 500:  # 4xx: retrying the same request cannot help
                     raise last_error
-            if attempt < self.retries:
-                await asyncio.sleep(self.backoff_s * (2 ** attempt))
+            if attempt >= self.retries:
+                break
+            await asyncio.sleep(self.backoff_s * (2 ** attempt))
+            attempt += 1
         raise last_error  # type: ignore[misc]
 
     def _parse(self, role: str, route: ModelRoute, raw: bytes, started: float) -> LLMResponse:
