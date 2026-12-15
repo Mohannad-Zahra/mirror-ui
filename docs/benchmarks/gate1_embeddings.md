@@ -7,8 +7,8 @@
 
 | Embedder | Device | Recall@3 | MRR | Mean Query Latency (ms) | Peak RSS (MB) | Peak VRAM (MB) |
 |---|---|---|---|---|---|---|
-| `hash` | `cpu` | 1.0000 | 0.9667 | 1.400 | 92.5 | 0.0 |
-| `qwen3-0.6b` | `CPU` | Pending | Pending | Pending | Pending | Pending |
+| `hash` | `cpu` | 1.0000 | 0.9667 | 5.998 | 102.3 | 0.0 |
+| `qwen3-0.6b` | `cpu` | 1.0000 | 1.0000 | 791.448 | 1564.9 | 0.0 |
 | `qwen3-4b` | `>= 16 GB VRAM` | Pending | Pending | Pending | Pending | Pending |
 | `qwen3-8b` | `>= 24 GB VRAM` | Pending | Pending | Pending | Pending | Pending |
 
