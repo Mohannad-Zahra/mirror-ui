@@ -9,7 +9,7 @@ Includes an optional debug visualization tool to overlay bounding boxes.
 import os
 import json
 from concurrent.futures import ThreadPoolExecutor
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from configs.config import DEFAULT_MODEL_NAME, PDF_DPI, STAGE2A_REMOTE_ENABLED
@@ -102,7 +102,9 @@ def run_pipeline(
     vlm_engine: Optional[Any] = None,
     save_debug_image: bool = True,
     run_ocr: bool = True,
-    ocr_engine: Optional[Any] = None
+    ocr_engine: Optional[Any] = None,
+    on_stage: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    modality_override: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Runs the vision pipeline: Stage 1, then Stage 2A (VLM) and Stage 2B (OCR) in parallel.
@@ -116,6 +118,8 @@ def run_pipeline(
         save_debug_image: Whether to generate a bounding box overlay PNG.
         run_ocr: Whether to run Stage 2B (PaddleOCR). On by default.
         ocr_engine: Optional pre-built OCR engine (mainly for tests).
+        on_stage: Optional callback ``(stage_name, payload)`` invoked after Stage 1, Stage 2A/2B, and Stages 3-7.
+        modality_override: Optional forced modality (``"screenshot"``, ``"wireframe"``, or ``"sketch"``).
 
     Returns:
         Dictionary containing metadata, the Stage 1 result, the Stage 2A element list
@@ -123,16 +127,30 @@ def run_pipeline(
     """
     os.makedirs(output_dir, exist_ok=True)
 
+    forced_type = modality_override if modality_override in ("screenshot", "wireframe", "sketch") else None
+
     print(f"\n=== [Stage 1] Preprocessing Input: {input_file_path} ===")
     stage1_res = preprocess_image(
         input_path=input_file_path,
         output_dir=os.path.join(output_dir, "normalized"),
-        max_dim=1280
+        max_dim=1280,
+        forced_input_type=forced_type,
     )
     print(f"  Modality detected : {stage1_res.input_type}")
     print(f"  Original size     : {stage1_res.original_size}")
     print(f"  Normalized size   : {stage1_res.normalized_size}")
     print(f"  Resize ratio      : {stage1_res.resize_ratio:.4f}")
+    if on_stage is not None:
+        on_stage(
+            "stage1",
+            {
+                "modality": stage1_res.input_type,
+                "original_size": stage1_res.original_size,
+                "normalized_size": stage1_res.normalized_size,
+                "resize_ratio": stage1_res.resize_ratio,
+                "normalized_image_path": stage1_res.normalized_image_path,
+            },
+        )
 
     print(f"\n=== [Stage 2A] VLM element inference ({model_name}) + [Stage 2B] OCR, in parallel ===")
     if vlm_engine is None:
@@ -174,9 +192,22 @@ def run_pipeline(
 
     # Optional debug visualization
     base_name = os.path.splitext(os.path.basename(input_file_path))[0]
+    debug_path: Optional[str] = None
     if save_debug_image and stage2_res.status == "success":
         debug_path = os.path.join(output_dir, f"{base_name}_debug_overlay.png")
         draw_debug_overlay(stage1_res.normalized_image_path, stage2_res, debug_path)
+
+    if on_stage is not None:
+        on_stage(
+            "stage2",
+            {
+                "vlm_status": stage2_res.status,
+                "elements_count": len(stage2_res.elements),
+                "ocr_status": stage2b_dict["status"],
+                "ocr_region_count": stage2b_dict["region_count"],
+                "debug_overlay_path": debug_path,
+            },
+        )
 
     # Stages 3-7: Spatial fusion -> Containment -> Layout -> Patterns -> Serialize UIR
     enriched, orphans = run_stage3(stage2_res, ocr_regions)
@@ -199,6 +230,16 @@ def run_pipeline(
         save_debug_image=save_debug_image,
         original_image=original_img,
     )
+
+    if on_stage is not None:
+        on_stage(
+            "stages3_7",
+            {
+                "uir_path": uir_path,
+                "schema_valid": len(validation_report.hard_errors) == 0,
+                "elements_count": len(uir_root.children),
+            },
+        )
 
     # Package output payload
     combined_output = {

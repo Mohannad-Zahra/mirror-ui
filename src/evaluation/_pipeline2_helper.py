@@ -119,6 +119,8 @@ async def evaluate_one_uir_async(
     deep_metrics: Optional[Any] = None,
     validator: Optional[Any] = None,
     work_dir: Optional[Path] = None,
+    on_stage: Optional[Callable[[str, Dict[str, Any]], None]] = None,
+    project_dir: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Run Pipeline 2 stages on one UIR JSON and return structured metrics."""
     started = time.perf_counter()
@@ -139,6 +141,15 @@ async def evaluate_one_uir_async(
         for c in comp_out.get("components", [])
         if isinstance(c.get("template"), dict) and c["template"].get("id")
     }
+    if on_stage is not None:
+        on_stage(
+            "ingestion_componentization",
+            {
+                "sample": uir_path.name,
+                "components_count": len(component_entries),
+                "use_rag": use_rag,
+            },
+        )
 
     rag_fn = _make_rag_lookup(retrieval_tool) if use_rag else None
     gen_res = await generate_tree(
@@ -148,6 +159,7 @@ async def evaluate_one_uir_async(
         component_entries=component_entries or None,
     )
 
+    syntax_repairs = 0
     if not gen_res.files or "src/App.jsx" not in gen_res.files:
         compiled: Optional[bool] = False
         validation_status = "missing_entrypoint"
@@ -166,6 +178,19 @@ async def evaluate_one_uir_async(
         compiled = syntax_out.status in COMPILING_STATUSES
         validation_status = syntax_out.status
         files = dict(syntax_out.files)
+        syntax_repairs = int(getattr(syntax_out, "attempts", 0) or 0)
+
+    if on_stage is not None:
+        on_stage(
+            "codegen_syntax",
+            {
+                "compiled": compiled,
+                "validation_status": validation_status,
+                "files_generated": len(files),
+                "generation_failures": len(gen_res.failures),
+                "syntax_repairs": syntax_repairs,
+            },
+        )
 
     ssim_score: Optional[float] = None
     cw_ssim_score: Optional[float] = None
@@ -176,6 +201,8 @@ async def evaluate_one_uir_async(
     composite_score: Optional[float] = None
     iterations = 0
     render_error: Optional[str] = None
+    screenshot_path: Optional[Path] = None
+    render_history: List[Dict[str, Any]] = []
 
     if render and compiled:
         comparator = VisualComparator(deep=deep_metrics)
@@ -193,7 +220,7 @@ async def evaluate_one_uir_async(
                 dict(cand_files),
                 viewport=viewport,
                 screenshot_path=screenshot_path,
-                project_dir=None,
+                project_dir=project_dir,
                 collect_boxes=True,
             )
             if not rr.ok or rr.screenshot is None:
@@ -230,6 +257,15 @@ async def evaluate_one_uir_async(
                 )
                 files = dict(loop_res.files)
                 iterations = len(loop_res.history)
+                for idx, entry in enumerate(loop_res.history, start=1):
+                    m = entry.get("metrics", {}) if isinstance(entry, dict) else {}
+                    render_history.append({
+                        "iteration": idx,
+                        "ssim": m.get("ssim"),
+                        "cw_ssim": m.get("cw_ssim"),
+                        "clip": m.get("clip"),
+                        "composite": entry.get("composite") if isinstance(entry, dict) else None,
+                    })
                 final_state = await _eval_candidate_async(files)
             else:
                 final_state = await _eval_candidate_async(files)
@@ -243,8 +279,32 @@ async def evaluate_one_uir_async(
             clip_score = metrics.get("clip")
             dreamsim_score = metrics.get("dreamsim")
             composite_score = final_state.get("visual_composite")
+            if not render_history:
+                render_history.append({
+                    "iteration": 1,
+                    "ssim": ssim_score,
+                    "cw_ssim": cw_ssim_score,
+                    "clip": clip_score,
+                    "composite": composite_score,
+                })
         except Exception as exc:
             render_error = f"{type(exc).__name__}: {exc}"
+
+    if on_stage is not None:
+        on_stage(
+            "render_comparison",
+            {
+                "render_ok": bool(render and compiled and render_error is None),
+                "render_error": render_error,
+                "screenshot_path": str(screenshot_path) if screenshot_path and screenshot_path.exists() else None,
+                "iterations": iterations,
+                "ssim": ssim_score,
+                "cw_ssim": cw_ssim_score,
+                "clip": clip_score,
+                "composite": composite_score,
+                "history": render_history,
+            },
+        )
 
     if work_dir is not None:
         assemble(
@@ -253,8 +313,18 @@ async def evaluate_one_uir_async(
                 "validation_status": validation_status,
                 "visual_composite": composite_score,
                 "correction_iterations": iterations,
+                "syntax_repairs": syntax_repairs,
             },
             output_dir=str(work_dir / uir_path.stem),
+        )
+
+    if on_stage is not None:
+        on_stage(
+            "assembly",
+            {
+                "output_dir": str(work_dir / uir_path.stem) if work_dir is not None else None,
+                "files": sorted(files.keys()),
+            },
         )
 
     elapsed_s = round(time.perf_counter() - started, 4)
