@@ -148,7 +148,11 @@ async def evaluate_one_uir_async(
         component_entries=component_entries or None,
     )
 
-    if validator is None and not has_babel_parser():
+    if not gen_res.files or "src/App.jsx" not in gen_res.files:
+        compiled: Optional[bool] = False
+        validation_status = "missing_entrypoint"
+        files = dict(gen_res.files)
+    elif validator is None and not has_babel_parser():
         compiled: Optional[bool] = None
         validation_status = "validator_unavailable"
         files = dict(gen_res.files)
