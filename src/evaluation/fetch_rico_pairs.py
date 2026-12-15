@@ -10,6 +10,7 @@ Usage:
 import argparse
 import io
 import json
+import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
@@ -158,6 +159,8 @@ def fetch_rico_pairs(
 
     source_rows = rows if rows is not None else iter_rico_hf_rows()
     manifest: List[Dict[str, str]] = []
+    t0 = time.monotonic()
+    print(f"[fetch_rico_pairs] Streaming up to {limit} paired RICO samples...", flush=True)
 
     for row in source_rows:
         if len(manifest) >= limit:
@@ -182,6 +185,11 @@ def fetch_rico_pairs(
                 "annotation": str(ann_path),
             }
         )
+        if len(manifest) == 1 or len(manifest) % 10 == 0 or len(manifest) == limit:
+            print(
+                f"[fetch_rico_pairs] Saved {len(manifest)}/{limit} samples ({time.monotonic() - t0:.1f}s elapsed)",
+                flush=True,
+            )
 
     manifest_path = out_dir / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
