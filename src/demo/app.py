@@ -462,7 +462,7 @@ def iter_pipeline_events(
             norm_img = Path(p1_res["stage1_preprocessing"]["normalized_image_path"])
             resolved_deep = deep_metrics if deep_metrics is not None else _maybe_build_deep_metrics(mock_llm)
 
-            asyncio.run(
+            eval_res = asyncio.run(
                 evaluate_one_uir_async(
                     uir_path,
                     profile=resolved_profile,
@@ -478,6 +478,14 @@ def iter_pipeline_events(
                 )
             )
             codegen_out_dir = p2_dir / uir_path.stem
+            if not (codegen_out_dir / "src" / "App.jsx").is_file():
+                errors = (eval_res or {}).get("generation_errors") or {}
+                detail = "; ".join(f"{k}: {v}" for k, v in list(errors.items())[:3]) or "no generation error was reported"
+                raise RuntimeError(
+                    "Code generation produced no src/App.jsx (validation_status="
+                    f"{(eval_res or {}).get('validation_status')}), so there is no runnable project to "
+                    f"bundle. Likely an LLM/provider failure for profile '{profile_name}'. Details: {detail}"
+                )
             bundle_path = _build_bundle_zip(run_dir / f"mirror_ui_{run_id}.zip", uir_path, codegen_out_dir)
             generated_files = _collect_generated_files(codegen_out_dir)
             event_q.put(
