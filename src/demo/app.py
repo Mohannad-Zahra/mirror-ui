@@ -5,7 +5,7 @@ Single-module Gradio web UI with:
   - 2-cold + 1-warm Slate/Amber palette
   - Compact input bar (image/PDF upload, sample picker, modality override, profile)
   - Monospace live streaming stage feed via on_stage callbacks
-  - 4 output tabs: Overlay & UIR, Score Progression, Rendered Preview, Code & Download
+  - 5 output tabs: Overlay & UIR, Score Progression, Rendered Preview, Code & Download, Upload & Preview Output
 
 CLI:
     python -m src.demo.app [--share] [--port 7860] [--profile benchmark] [--mock-llm] [--no-render]
@@ -28,7 +28,9 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 import gradio as gr
 
 from configs.profiles import get_profile
-from src.codegen.render_project import TOOLS_DIR
+from src.codegen.browser_render import DEFAULT_VIEWPORT, render_page, viewport_from_image
+from src.codegen.render_project import SHELL_FILES, TEMPLATE_DIR, TOOLS_DIR
+from src.codegen.visual_comparison import compare_render
 from src.evaluation._pipeline2_helper import evaluate_one_uir_async
 from src.vision.pipeline import run_pipeline
 
@@ -140,17 +142,175 @@ def _build_bundle_zip(
     bundle_path: Path,
     uir_path: Path,
     codegen_dir: Path,
+    *,
+    template_dir: Path = TEMPLATE_DIR,
 ) -> Path:
     bundle_path.parent.mkdir(parents=True, exist_ok=True)
+    written: set[str] = set()
     with zipfile.ZipFile(bundle_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for shell_name in SHELL_FILES:
+            shell_path = Path(template_dir) / shell_name
+            if not shell_path.is_file():
+                continue
+            if shell_name == "package.json":
+                pkg_data = json.loads(shell_path.read_text(encoding="utf-8"))
+                scripts = dict(pkg_data.get("scripts") or {})
+                scripts.setdefault("dev", "vite")
+                scripts.setdefault("build", "vite build")
+                scripts.setdefault("preview", "vite preview")
+                pkg_data["scripts"] = scripts
+                zf.writestr(shell_name, json.dumps(pkg_data, indent=2) + "\n")
+            else:
+                zf.write(shell_path, arcname=shell_name)
+            written.add(shell_name)
+
         if uir_path.exists():
             zf.write(uir_path, arcname="ui_tree.json")
+            written.add("ui_tree.json")
         if codegen_dir.exists():
             for file_path in sorted(codegen_dir.rglob("*")):
                 if file_path.is_file() and file_path.name != "render.png":
                     rel = file_path.relative_to(codegen_dir).as_posix()
-                    zf.write(file_path, arcname=rel)
+                    if rel not in written:
+                        zf.write(file_path, arcname=rel)
+                        written.add(rel)
     return bundle_path
+
+
+def _extract_uploaded_bundle(upload_path: Path) -> Tuple[Dict[str, str], Optional[Dict[str, Any]]]:
+    """Extract generated React files (and optional ui_tree.json) from a .zip or standalone JSX file."""
+    path = Path(upload_path)
+    if not path.exists():
+        raise FileNotFoundError(f"Uploaded file not found: {path}")
+
+    suffix = path.suffix.lower()
+    if suffix in (".jsx", ".js", ".tsx"):
+        source = path.read_text(encoding="utf-8", errors="replace")
+        return {"src/App.jsx": source}, None
+
+    if suffix != ".zip":
+        raise ValueError(f"Unsupported upload format: {suffix} (expected .zip or .jsx)")
+
+    shell_lower = {s.lower() for s in SHELL_FILES}
+    raw_entries: Dict[str, bytes] = {}
+    with zipfile.ZipFile(path, "r") as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            norm = info.filename.replace("\\", "/").lstrip("./")
+            if not norm or "__MACOSX/" in norm or norm.startswith("node_modules/"):
+                continue
+            raw_entries[norm] = zf.read(info)
+
+    # Strip a single shared top-level folder (e.g. "my-app/src/App.jsx" -> "src/App.jsx")
+    if raw_entries and "src/App.jsx" not in raw_entries:
+        first_parts = {name.split("/", 1)[0] for name in raw_entries if "/" in name}
+        if len(first_parts) == 1:
+            prefix = f"{next(iter(first_parts))}/"
+            if any(name.startswith(prefix) and name[len(prefix):] == "src/App.jsx" for name in raw_entries):
+                raw_entries = {
+                    (name[len(prefix):] if name.startswith(prefix) else name): data
+                    for name, data in raw_entries.items()
+                }
+
+    files: Dict[str, str] = {}
+    ui_tree: Optional[Dict[str, Any]] = None
+    for norm, data in sorted(raw_entries.items()):
+        if norm == "ui_tree.json":
+            try:
+                ui_tree = json.loads(data.decode("utf-8"))
+            except Exception:
+                ui_tree = None
+        elif norm.startswith("src/") and norm.lower() not in shell_lower:
+            files[norm] = data.decode("utf-8", errors="replace")
+
+    if "src/App.jsx" not in files:
+        raise ValueError("Uploaded archive does not contain src/App.jsx.")
+    return files, ui_tree
+
+
+def render_uploaded_output(
+    upload_path: Path,
+    ref_image_path: Optional[Path] = None,
+    *,
+    work_root: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Stage and render an uploaded .zip bundle or standalone App.jsx, optionally scoring vs. a reference image."""
+    files, ui_tree = _extract_uploaded_bundle(upload_path)
+    if not _has_playwright():
+        return {
+            "ok": False,
+            "status": "Playwright is not installed under tools/node_modules/playwright; cannot render uploaded output.",
+            "screenshot_path": None,
+            "metric_rows": [],
+            "files_count": len(files),
+        }
+
+    run_id = f"upload_{uuid.uuid4().hex[:8]}"
+    out_dir = (work_root or Path(tempfile.mkdtemp(prefix="mirror_demo_upload_"))) / run_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+    screenshot_path = out_dir / "render.png"
+    project_dir = TOOLS_DIR / ".render" / run_id
+
+    ref_path = Path(ref_image_path) if ref_image_path else None
+    viewport = viewport_from_image(ref_path) if (ref_path and ref_path.exists()) else DEFAULT_VIEWPORT
+
+    try:
+        outcome = asyncio.run(
+            render_page(
+                files,
+                viewport=viewport,
+                screenshot_path=screenshot_path,
+                project_dir=project_dir,
+            )
+        )
+    finally:
+        if project_dir.exists():
+            shutil.rmtree(project_dir, ignore_errors=True)
+
+    if not outcome.ok or not outcome.screenshot:
+        detail = f" ({outcome.detail})" if outcome.detail else ""
+        return {
+            "ok": False,
+            "status": f"Render failed at `{outcome.stage}`: {outcome.error}{detail}",
+            "screenshot_path": None,
+            "metric_rows": [],
+            "files_count": len(files),
+        }
+
+    metric_rows: List[List[Any]] = []
+    status = f"Rendered {len(files)} file(s) at {outcome.width}x{outcome.height} in {outcome.elapsed_ms} ms."
+    if ref_path and ref_path.exists():
+        cmp_res = compare_render(
+            ui_tree or {},
+            outcome.screenshot,
+            outcome.boxes,
+            input_image=ref_path,
+            decide=False,
+        )
+        m = cmp_res.metrics
+        metric_rows = [
+            [
+                m.get("ssim"),
+                m.get("cw_ssim"),
+                m.get("clip"),
+                cmp_res.composite,
+            ]
+        ]
+        status += (
+            f" | SSIM={_format_score(m.get('ssim'))}"
+            f" | CW-SSIM={_format_score(m.get('cw_ssim'))}"
+            f" | CLIP={_format_score(m.get('clip'))}"
+            f" | Composite={_format_score(cmp_res.composite)}"
+        )
+
+    return {
+        "ok": True,
+        "status": status,
+        "screenshot_path": str(outcome.screenshot),
+        "metric_rows": metric_rows,
+        "files_count": len(files),
+    }
 
 
 def _collect_generated_files(codegen_dir: Path) -> Dict[str, str]:
@@ -198,6 +358,7 @@ def iter_pipeline_events(
 
     state: Dict[str, Any] = {
         "feed": "\n".join(feed_lines),
+        "input_image_path": str(input_path) if input_path.suffix.lower() != ".pdf" else None,
         "overlay_path": None,
         "uir_tree": None,
         "score_rows": [],
@@ -290,6 +451,9 @@ def iter_pipeline_events(
             continue
 
         if stage_name == "stage1":
+            norm_path = payload.get("normalized_image_path")
+            if norm_path and Path(norm_path).exists():
+                state["input_image_path"] = norm_path
             feed_lines.append(
                 f"[{elapsed:6.2f}s] Stage 1 Preprocessing | modality={payload.get('modality')} | size={payload.get('normalized_size')}"
             )
@@ -448,7 +612,17 @@ def build_demo(
 
             with gr.Tab("Rendered Preview"):
                 render_status_md = gr.Markdown("Run the pipeline to render the generated React + Tailwind app.")
-                render_img = gr.Image(label="Playwright Rendered Screenshot", type="filepath", interactive=False)
+                with gr.Row():
+                    input_preview_img = gr.Image(
+                        label="Uploaded Input Image",
+                        type="filepath",
+                        interactive=False,
+                    )
+                    render_img = gr.Image(
+                        label="Playwright Rendered React+Tailwind Output",
+                        type="filepath",
+                        interactive=False,
+                    )
 
             with gr.Tab("Code & Download"):
                 with gr.Row():
@@ -456,10 +630,64 @@ def build_demo(
                     zip_download = gr.File(label="Download Bundle (.zip)", interactive=False, scale=2)
                 code_viewer = gr.Code(label="Source Code", language="javascript", interactive=False)
 
+            with gr.Tab("Upload & Preview Output"):
+                gr.Markdown(
+                    "Upload a previously generated `.zip` bundle or standalone `App.jsx` "
+                    "(plus an optional reference UI image) to render with Playwright and inspect visual metrics."
+                )
+                with gr.Row(elem_classes=["mirror-card"]):
+                    output_upload = gr.File(
+                        label="Upload Generated .zip or App.jsx",
+                        file_types=[".zip", ".jsx", ".js", ".tsx"],
+                        type="filepath",
+                        scale=3,
+                    )
+                    ref_upload = gr.Image(
+                        label="Optional Reference UI Image",
+                        type="filepath",
+                        scale=2,
+                    )
+                    preview_upload_btn = gr.Button("Render & Compare Output", variant="primary", scale=1)
+                upload_status_md = gr.Markdown("Upload a bundle or `App.jsx` to preview.")
+                with gr.Row():
+                    upload_ref_preview = gr.Image(
+                        label="Reference UI Image",
+                        type="filepath",
+                        interactive=False,
+                    )
+                    upload_render_img = gr.Image(
+                        label="Rendered Output Preview",
+                        type="filepath",
+                        interactive=False,
+                    )
+                upload_metrics_df = gr.Dataframe(
+                    label="Visual Comparison Metrics",
+                    headers=["SSIM", "CW-SSIM", "CLIP", "Composite"],
+                    datatype=["number", "number", "number", "number"],
+                    interactive=False,
+                )
+
         def _on_select_file(selected: Optional[str], files_map: Dict[str, str]) -> str:
             if not selected or not isinstance(files_map, dict):
                 return ""
             return files_map.get(selected, "")
+
+        def _on_preview_upload(bundle_file: Optional[str], ref_file: Optional[str]):
+            if not bundle_file:
+                raise gr.Error("Please upload a generated .zip bundle or standalone App.jsx.")
+            try:
+                res = render_uploaded_output(
+                    Path(bundle_file),
+                    Path(ref_file) if ref_file else None,
+                )
+            except Exception as exc:
+                raise gr.Error(f"Could not render uploaded output: {exc}") from exc
+            return (
+                res["status"],
+                ref_file if ref_file else None,
+                res["screenshot_path"],
+                res["metric_rows"],
+            )
 
         def _on_run(uploaded: Optional[str], sample: str, modality: str, profile: str):
             target: Optional[Path] = None
@@ -489,6 +717,7 @@ def build_demo(
                     state.get("syntax_summary", ""),
                     state.get("score_rows", []),
                     state.get("render_status", ""),
+                    state.get("input_image_path"),
                     state.get("render_path"),
                     files_map,
                     gr.update(choices=file_keys, value=default_file),
@@ -506,6 +735,7 @@ def build_demo(
                 syntax_md,
                 score_df,
                 render_status_md,
+                input_preview_img,
                 render_img,
                 files_state,
                 file_selector,
@@ -517,6 +747,16 @@ def build_demo(
             fn=_on_select_file,
             inputs=[file_selector, files_state],
             outputs=[code_viewer],
+        )
+        preview_upload_btn.click(
+            fn=_on_preview_upload,
+            inputs=[output_upload, ref_upload],
+            outputs=[
+                upload_status_md,
+                upload_ref_preview,
+                upload_render_img,
+                upload_metrics_df,
+            ],
         )
 
     demo.queue()
