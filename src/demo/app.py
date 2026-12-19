@@ -28,9 +28,15 @@ from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
 import gradio as gr
 
-from configs.profiles import get_profile
+from configs.profiles import available_profiles, get_profile
 from src.codegen.browser_render import DEFAULT_VIEWPORT, render_page, viewport_from_image
-from src.codegen.import_gate import REASON_UNRESOLVED_IMPORT, check_imports, shim_unresolved_imports
+from src.codegen.import_gate import (
+    REASON_UNRESOLVED_EXPORT,
+    REASON_UNRESOLVED_IMPORT,
+    REASON_UNRESOLVED_LOCAL,
+    check_imports,
+    shim_unresolved_imports,
+)
 from src.codegen.render_project import SHELL_FILES, TEMPLATE_DIR, TOOLS_DIR
 from src.codegen.visual_comparison import compare_render
 from src.evaluation._pipeline2_helper import evaluate_one_uir_async
@@ -208,7 +214,17 @@ def _build_bundle_zip(
                     # Last line of defence: the zip must run after a plain `npm install`, so any
                     # import the shell's package.json does not declare is inlined, never shipped.
                     text = file_path.read_text(encoding="utf-8", errors="replace")
-                    if any(e["code"] == REASON_UNRESOLVED_IMPORT for e in check_imports(rel, text, code_files)):
+                    import_errors = check_imports(rel, text, code_files)
+                    fatal_errors = [
+                        e for e in import_errors
+                        if e["code"] in (REASON_UNRESOLVED_LOCAL, REASON_UNRESOLVED_EXPORT)
+                    ]
+                    if fatal_errors:
+                        raise RuntimeError(
+                            f"Refusing to bundle broken project: {rel} has unresolved import/export error(s): "
+                            + "; ".join(e["message"] for e in fatal_errors)
+                        )
+                    if any(e["code"] == REASON_UNRESOLVED_IMPORT for e in import_errors):
                         text, shimmed = shim_unresolved_imports(text)
                         if shimmed:
                             log.warning("%s: inlined fallbacks for uninstalled package(s) %s", rel, shimmed)
@@ -674,10 +690,11 @@ def build_demo(
                 value="auto",
                 scale=1,
             )
+            profile_choices = list(available_profiles())
             profile_input = gr.Dropdown(
                 label="Profile",
-                choices=["laptop", "benchmark"],
-                value=default_profile if default_profile in ("laptop", "benchmark") else "laptop",
+                choices=profile_choices,
+                value=default_profile if default_profile in profile_choices else "laptop",
                 scale=1,
             )
             cv_refine_input = gr.Checkbox(
@@ -877,7 +894,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Launch the Mirror-UI minimalist Gradio demo.")
     parser.add_argument("--share", action="store_true", help="Create a public *.gradio.live share URL.")
     parser.add_argument("--port", type=int, default=7860, help="Server port (default: 7860).")
-    parser.add_argument("--profile", choices=["laptop", "benchmark"], default="laptop", help="Default serving profile.")
+    parser.add_argument(
+        "--profile",
+        choices=list(available_profiles()),
+        default="laptop",
+        help="Default serving profile.",
+    )
     parser.add_argument("--mock-llm", action="store_true", help="Use deterministic mock VLM and mock codegen.")
     parser.add_argument("--no-render", action="store_true", help="Skip Playwright browser rendering.")
     parser.add_argument("--vlm-device", choices=["auto", "cpu", "cuda"], default="auto", help="Device for ScreenVLM.")

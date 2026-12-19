@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
-from configs.profiles import get_profile
+from configs.profiles import available_profiles, get_profile
 from src.codegen.assembly import COMPILING_STATUSES, assemble
 from src.codegen.browser_render import DEFAULT_VIEWPORT, render_page, viewport_from_image
 from src.codegen.componentization import componentize
@@ -233,8 +233,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--profile",
         type=str,
         default=None,
-        choices=["laptop", "benchmark"],
-        help="Serving profile name (laptop or benchmark)",
+        choices=list(available_profiles()),
+        help="Serving profile name (laptop, benchmark, or gemini)",
     )
     parser.add_argument("--input-image", type=Path, default=None, help="Optional reference UI image for visual comparison")
     parser.add_argument("--render", dest="render", action="store_true", help="Render generated JSX via Playwright")

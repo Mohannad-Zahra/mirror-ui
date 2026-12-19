@@ -5,8 +5,9 @@ Every agent in Pipeline 2 talks to a model through :class:`LLMRouter`, never thr
 hard-coded URL or model name. Both supported backends implement the same
 ``POST {base_url}/chat/completions`` contract, so the transport is identical:
 
-* ``--profile laptop``    -> Ollama          (``http://localhost:11434/v1``)
-* ``--profile benchmark`` -> vLLM            (``http://localhost:8000/v1``)
+* ``--profile laptop``    -> Google Gemini API (``GEMINI_API_KEY`` required)
+* ``--profile gemini``    -> Google Gemini API (alias for ``laptop``)
+* ``--profile benchmark`` -> vLLM              (``http://localhost:8000/v1``)
 
 Two invariants are enforced here, not left to reviewers:
 
@@ -37,8 +38,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Callable, Mapping, Optional, Sequence, Tuple
 
-from configs.profiles import (AGENT_ROLES, ModelRoute, ServingProfile, available_profiles,
-                              get_profile, structured_field, timeout_seconds)
+from configs.profiles import (AGENT_ROLES, DEFAULT_API_KEY, ModelRoute, ServingProfile,
+                              available_profiles, get_profile, structured_field, timeout_seconds)
 
 # transport(url, body_bytes, headers, timeout_s) -> (status_code, body_bytes)
 Transport = Callable[[str, bytes, Mapping[str, str], float], Tuple[int, bytes]]
@@ -88,9 +89,9 @@ def _urllib_transport(url: str, body: bytes, headers: Mapping[str, str], timeout
         return e.code, e.read()
     except urllib.error.URLError as e:
         raise LLMUnreachable(
-            f"cannot reach {url} ({e.reason}). Start the server for this profile first:\n"
-            f"  laptop    : ollama serve && ollama pull qwen2.5-coder:3b\n"
-            f"  benchmark : vllm serve Qwen/Qwen2.5-Coder-7B-Instruct-AWQ --port 8000"
+            f"cannot reach {url} ({e.reason}). Verify network/server availability for this profile:\n"
+            f"  laptop/gemini : set GEMINI_API_KEY for https://generativelanguage.googleapis.com/v1beta/openai\n"
+            f"  benchmark     : vllm serve Qwen/Qwen2.5-Coder-7B-Instruct-AWQ --port 8000"
         ) from None
     except TimeoutError:
         raise LLMTimeout(
@@ -188,6 +189,11 @@ class LLMRouter:
                        json_schema: Optional[Mapping] = None, max_tokens: Optional[int] = None,
                        temperature: Optional[float] = None) -> LLMResponse:
         route = self.route(role)
+        if self.profile.provider == "gemini" and (not route.api_key or route.api_key == DEFAULT_API_KEY):
+            raise LLMError(
+                f"profile {self.profile.name!r} requires a Google Gemini API key. "
+                "Set GEMINI_API_KEY (or MIRROR_UI_LLM_API_KEY), or use --profile benchmark on an A100 40 GB / 80 GB GPU."
+            )
         payload = self.build_payload(role, messages, json_schema=json_schema,
                                      max_tokens=max_tokens, temperature=temperature)
         body = json.dumps(payload).encode("utf-8")

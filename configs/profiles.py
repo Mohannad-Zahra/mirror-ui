@@ -7,10 +7,13 @@ downstream agent hard-codes a model name or a port.
 
 Profiles
 --------
-``laptop``     Ollama (or any OpenAI-compatible server) serving ``Qwen2.5-Coder-3B``
-               at Q4_K_M, inside a 4 GB VRAM envelope.
+``laptop``     Google Gemini API via its OpenAI-compatible endpoint (requires
+               ``GEMINI_API_KEY`` or ``MIRROR_UI_LLM_API_KEY``). The legacy local
+               3B Ollama backend has been removed.
 ``benchmark``  vLLM serving ``Qwen2.5-Coder-7B-Instruct-AWQ`` for the heavy roles and
-               ``Qwen2.5-Coder-3B-Instruct`` for the lightweight ones (naming / leaves).
+               ``Qwen2.5-Coder-3B-Instruct`` for the lightweight ones (naming / leaves),
+               intended for A100 40 GB / 80 GB GPUs.
+``gemini``     Alias for the Gemini API profile (same endpoint and key handling as ``laptop``).
 
 Roles (the routing unit)
 ------------------------
@@ -64,14 +67,15 @@ DEFAULT_PROFILE = "laptop"
 DEFAULT_API_KEY = "EMPTY"
 DEFAULT_TIMEOUT_S = 120.0
 
-# Ollama's OpenAI-compatible endpoint and vLLM's default port.
-OLLAMA_BASE_URL = "http://localhost:11434/v1"
+# vLLM's default port and Gemini's OpenAI-compatible endpoint.
 VLLM_BASE_URL = "http://localhost:8000/v1"
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 
-# Model identifiers as served by each backend (an Ollama tag, or a HF repo id for vLLM).
-LAPTOP_MODEL = "qwen2.5-coder:3b"
+# Model identifiers as served by each backend (HF repo id for vLLM, or Gemini model id).
 BENCHMARK_MODEL_HEAVY = "Qwen/Qwen2.5-Coder-7B-Instruct-AWQ"
 BENCHMARK_MODEL_LIGHT = "Qwen/Qwen2.5-Coder-3B-Instruct"
+GEMINI_MODEL = "gemini-4-hydrogen"
+LAPTOP_MODEL = GEMINI_MODEL
 
 
 @dataclass(frozen=True)
@@ -158,23 +162,36 @@ def _routes(base_url: str, heavy: str, light: str, structured: tuple = STRUCTURE
 
 LAPTOP = ServingProfile(
     name="laptop",
-    description="Zero-cost offline development on a 4 GB VRAM laptop (Ollama, 3B Q4_K_M).",
-    hardware="GTX 1650-class, 4 GB VRAM + CPU",
-    base_url=OLLAMA_BASE_URL,
-    provider="ollama",
-    routes=_routes(OLLAMA_BASE_URL, heavy=LAPTOP_MODEL, light=LAPTOP_MODEL),
+    description="Google Gemini API via its OpenAI-compatible endpoint (requires GEMINI_API_KEY).",
+    hardware="Hosted Gemini API (no local LLM GPU required)",
+    base_url=GEMINI_BASE_URL,
+    provider="gemini",
+    routes=_routes(GEMINI_BASE_URL, heavy=GEMINI_MODEL, light=GEMINI_MODEL),
 )
 
 BENCHMARK = ServingProfile(
     name="benchmark",
-    description="Evaluation runs on a 16 GB+ GPU (vLLM, 7B AWQ heavy roles + 3B light roles).",
-    hardware="Kaggle P100 16 GB / 2x T4, or Azure GPU",
+    description="Evaluation runs on an A100 40 GB / 80 GB GPU (vLLM, 7B AWQ heavy roles + 3B light roles).",
+    hardware="A100 40 GB / 80 GB VRAM",
     base_url=VLLM_BASE_URL,
     provider="vllm",
     routes=_routes(VLLM_BASE_URL, heavy=BENCHMARK_MODEL_HEAVY, light=BENCHMARK_MODEL_LIGHT),
 )
 
-PROFILES: Mapping[str, ServingProfile] = MappingProxyType({"laptop": LAPTOP, "benchmark": BENCHMARK})
+GEMINI = ServingProfile(
+    name="gemini",
+    description="Optional Google Gemini API via its OpenAI-compatible endpoint.",
+    hardware="Hosted Gemini API (no local LLM GPU required)",
+    base_url=GEMINI_BASE_URL,
+    provider="gemini",
+    routes=_routes(GEMINI_BASE_URL, heavy=GEMINI_MODEL, light=GEMINI_MODEL),
+)
+
+PROFILES: Mapping[str, ServingProfile] = MappingProxyType({
+    "laptop": LAPTOP,
+    "benchmark": BENCHMARK,
+    "gemini": GEMINI,
+})
 
 
 def available_profiles() -> tuple:
@@ -199,6 +216,10 @@ def get_profile(name: Optional[str] = None, env: Optional[Mapping[str, str]] = N
 
     base_override = env.get("MIRROR_UI_LLM_BASE_URL")
     api_key = env.get("MIRROR_UI_LLM_API_KEY", DEFAULT_API_KEY)
+    if profile.provider == "gemini" and api_key == DEFAULT_API_KEY:
+        gemini_key = (env.get("GEMINI_API_KEY") or "").strip()
+        if gemini_key:
+            api_key = gemini_key
     model_overrides = {role: env[f"MIRROR_UI_MODEL_{role.upper()}"] for role in AGENT_ROLES
                        if env.get(f"MIRROR_UI_MODEL_{role.upper()}")}
 

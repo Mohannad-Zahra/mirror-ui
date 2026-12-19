@@ -20,7 +20,7 @@ from src.codegen.llm_client import (LLMError, LLMRouter, LLMResponseError, LLMTi
 
 # --- helpers -----------------------------------------------------------------
 
-def completion(content="<button>Sign Up</button>", model="qwen2.5-coder:3b", **extra):
+def completion(content="<button>Sign Up</button>", model=profiles.GEMINI_MODEL, **extra):
     """A minimal OpenAI-shaped chat completion body."""
     body = {
         "model": model,
@@ -49,8 +49,10 @@ class FakeServer:
         return self.calls[-1]["payload"]
 
 
-def router(profile="laptop", transport=None, **kwargs):
-    return LLMRouter(get_profile(profile, env={}), transport=transport, backoff_s=0.0, **kwargs)
+def router(profile="laptop", transport=None, env=None, **kwargs):
+    if env is None and profile in ("laptop", "gemini"):
+        env = {"GEMINI_API_KEY": "test-gemini-key"}
+    return LLMRouter(get_profile(profile, env=env), transport=transport, backoff_s=0.0, **kwargs)
 
 
 def run(coro):
@@ -59,16 +61,23 @@ def run(coro):
 
 # --- profile routing ---------------------------------------------------------
 
-def test_laptop_profile_routes_every_role_to_the_3b_ollama_model():
-    laptop = get_profile("laptop", env={})
+def test_laptop_profile_routes_every_role_to_gemini_api():
+    laptop = get_profile("laptop", env={"GEMINI_API_KEY": "test-key"})
 
-    assert laptop.provider == "ollama"
-    assert laptop.base_url == profiles.OLLAMA_BASE_URL
+    assert laptop.provider == "gemini"
+    assert laptop.base_url == profiles.GEMINI_BASE_URL
     for role in AGENT_ROLES:
         route = laptop.route(role)
-        assert route.model == profiles.LAPTOP_MODEL
-        assert route.base_url == profiles.OLLAMA_BASE_URL
+        assert route.model == profiles.GEMINI_MODEL
+        assert route.base_url == profiles.GEMINI_BASE_URL
+        assert route.api_key == "test-key"
         assert route.tool_calls is False
+
+
+def test_gemini_profile_requires_api_key_at_call_time():
+    r = LLMRouter(get_profile("laptop", env={}), transport=FakeServer())
+    with pytest.raises(LLMError, match="GEMINI_API_KEY"):
+        run(r.complete("codegen_leaf", [{"role": "user", "content": "hi"}]))
 
 
 def test_benchmark_profile_splits_heavy_and_light_roles():
@@ -80,6 +89,31 @@ def test_benchmark_profile_splits_heavy_and_light_roles():
     # lightweight naming + leaf agents stay on the 3B model
     assert benchmark.route("component_naming").model == profiles.BENCHMARK_MODEL_LIGHT
     assert benchmark.route("codegen_leaf").model == profiles.BENCHMARK_MODEL_LIGHT
+
+
+def test_gemini_profile_uses_openai_compat_endpoint_and_gemini_api_key():
+    gemini = get_profile("gemini", env={"GEMINI_API_KEY": "test-gemini-key"})
+
+    assert gemini.provider == "gemini"
+    assert gemini.base_url == profiles.GEMINI_BASE_URL
+    assert structured_field(gemini.provider, env={}) == "response_format"
+    for role in AGENT_ROLES:
+        route = gemini.route(role)
+        assert route.model == profiles.GEMINI_MODEL
+        assert route.base_url == profiles.GEMINI_BASE_URL
+        assert route.api_key == "test-gemini-key"
+        assert route.tool_calls is False
+
+
+def test_gemini_profile_prefers_mirror_ui_api_key_over_gemini_api_key():
+    gemini = get_profile(
+        "gemini",
+        env={
+            "GEMINI_API_KEY": "fallback-key",
+            "MIRROR_UI_LLM_API_KEY": "override-key",
+        },
+    )
+    assert gemini.route("codegen_shell").api_key == "override-key"
 
 
 def test_only_component_naming_is_a_structured_role():
@@ -172,7 +206,7 @@ def test_payload_targets_the_routed_model_and_never_carries_tools():
         "codegen_leaf", [{"role": "user", "content": "make a button"}]))
 
     assert answer.text == "<button>Sign Up</button>"
-    assert server.calls[-1]["url"] == f"{profiles.OLLAMA_BASE_URL}/chat/completions"
+    assert server.calls[-1]["url"] == f"{profiles.GEMINI_BASE_URL}/chat/completions"
     payload = server.last_payload
     assert payload["model"] == profiles.LAPTOP_MODEL
     assert payload["stream"] is False
@@ -206,7 +240,7 @@ def test_vllm_requests_guided_json_only():
     assert json.loads(answer.text)["name"] == "ProductCard"
 
 
-def test_ollama_requests_response_format_only():
+def test_gemini_requests_response_format_only():
     schema = {"type": "object", "properties": {"name": {"type": "string"}}}
     server = FakeServer((200, completion('{"name": "NavBar"}')))
     run(router("laptop", transport=server).complete(
@@ -220,7 +254,7 @@ def test_ollama_requests_response_format_only():
 
 def test_structured_field_escape_hatch(monkeypatch):
     assert structured_field("vllm", env={}) == "guided_json"
-    assert structured_field("ollama", env={}) == "response_format"
+    assert structured_field("gemini", env={}) == "response_format"
     assert structured_field("vllm", env={"MIRROR_UI_STRUCTURED_FIELD": "response_format"}) == "response_format"
     with pytest.raises(ValueError, match="MIRROR_UI_STRUCTURED_FIELD"):
         structured_field("vllm", env={"MIRROR_UI_STRUCTURED_FIELD": "guided"})
@@ -305,7 +339,7 @@ def test_default_transport_explains_how_to_start_the_server(monkeypatch):
     with pytest.raises(LLMUnreachable) as exc:
         run(router(transport=None, retries=0).complete("repair", [{"role": "user", "content": "x"}]))
     message = str(exc.value)
-    assert "ollama serve" in message and "vllm serve" in message
+    assert "GEMINI_API_KEY" in message and "vllm serve" in message
 
 
 def test_malformed_response_bodies_are_rejected():
