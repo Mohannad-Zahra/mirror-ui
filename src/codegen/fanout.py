@@ -312,6 +312,46 @@ def ensure_default_export(code: str, name: str) -> Tuple[str, Optional[str]]:
     return code, None
 
 
+def strip_local_declaration(code: str, name: str) -> Tuple[str, bool]:
+    """Remove top-level `const|let|var|function <name>` declarations, balanced over () {} [].
+
+    Only column-0 declarations are touched (imports never match), so nested helpers that happen to
+    share the name are left alone.
+    """
+    pattern = re.compile(rf"^(?:const|let|var|function)\s+{re.escape(name)}\b", re.MULTILINE)
+    removed = False
+    while True:
+        m = pattern.search(code)
+        if not m:
+            return code, removed
+        depth, i, quote, seen_open = 0, m.end(), None, False
+        end = len(code)
+        while i < len(code):
+            ch = code[i]
+            if quote:
+                if ch == "\\":
+                    i += 1
+                elif ch == quote:
+                    quote = None
+            elif ch in "\"'`" and depth == 0:
+                quote = ch
+            elif ch in "([{":
+                depth += 1
+                seen_open = True
+            elif ch in ")]}":
+                depth -= 1
+            elif depth <= 0 and seen_open and ch == ";":
+                end = i + 1
+                break
+            elif depth <= 0 and seen_open and ch == "\n":
+                # no semicolon: a complete statement ends at the first newline back at depth 0
+                end = i
+                break
+            i += 1
+        code = code[:m.start()] + code[end:].lstrip("\r\n")
+        removed = True
+
+
 class FileAssemblyTool:
     """Fan-in: merge the children's generated code into the parent's file.
 
@@ -366,6 +406,14 @@ class FileAssemblyTool:
             return match.group(0)
 
         assembled = _IMPORT_LINE.sub(_rewrite_import, assembled)
+
+        # The shell sometimes re-declares a child inline (`const Header = ...`) instead of using the
+        # generated file. Once the child is imported, that second declaration is a Babel error
+        # (`Identifier 'Header' has already been declared`), so the imported file wins.
+        for name in expected_specs:
+            assembled, removed = strip_local_declaration(assembled, name)
+            if removed:
+                warnings.append(f"removed inline duplicate declaration of imported component `{name}`")
 
         present = {name for name, _ in _IMPORT_LINE.findall(assembled)}
         imports = [
