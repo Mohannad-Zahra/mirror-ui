@@ -15,6 +15,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 from configs.config import DEFAULT_MODEL_NAME, PDF_DPI, STAGE2A_REMOTE_ENABLED
 from src.vision.stage1_preprocessing import load_pdf_as_image, preprocess_image
 from src.vision.stage2a_vlm import infer_elements, Qwen2VLInference, ScreenVLMInference
+from src.vision.stage2a_cv_refine import refine_stage2a_result
 from src.vision.stage2b_ocr import extract_text_regions
 from src.vision.stage3_fusion import orphans_to_text_blocks, run_stage3
 from src.vision.stage4_containment import build_containment_tree
@@ -105,6 +106,7 @@ def run_pipeline(
     ocr_engine: Optional[Any] = None,
     on_stage: Optional[Callable[[str, Dict[str, Any]], None]] = None,
     modality_override: Optional[str] = None,
+    cv_refine: bool = False,
 ) -> Dict[str, Any]:
     """
     Runs the vision pipeline: Stage 1, then Stage 2A (VLM) and Stage 2B (OCR) in parallel.
@@ -120,6 +122,8 @@ def run_pipeline(
         ocr_engine: Optional pre-built OCR engine (mainly for tests).
         on_stage: Optional callback ``(stage_name, payload)`` invoked after Stage 1, Stage 2A/2B, and Stages 3-7.
         modality_override: Optional forced modality (``"screenshot"``, ``"wireframe"``, or ``"sketch"``).
+        cv_refine: Opt-in. Recover / snap / relabel the VLM boxes with flat-colour region evidence
+            (``stage2a_cv_refine``). Off by default so published Stage 2A numbers are unchanged.
 
     Returns:
         Dictionary containing metadata, the Stage 1 result, the Stage 2A element list
@@ -193,6 +197,19 @@ def run_pipeline(
     # Optional debug visualization
     base_name = os.path.splitext(os.path.basename(input_file_path))[0]
     debug_path: Optional[str] = None
+    raw_debug_path: Optional[str] = None
+    cv_report: Optional[Dict[str, Any]] = None
+    if cv_refine and stage2_res.status == "success":
+        if save_debug_image:
+            # Keep what the VLM alone said so the before/after is inspectable.
+            raw_debug_path = os.path.join(output_dir, f"{base_name}_debug_overlay_vlm.png")
+            draw_debug_overlay(stage1_res.normalized_image_path, stage2_res, raw_debug_path)
+        stage2_res, refine_report = refine_stage2a_result(stage2_res, image_path)
+        cv_report = refine_report.to_dict()
+        print(
+            f"  [2A-CV] regions={refine_report.regions_proposed} added={refine_report.added} "
+            f"relabeled={refine_report.relabeled} snapped={refine_report.snapped}"
+        )
     if save_debug_image and stage2_res.status == "success":
         debug_path = os.path.join(output_dir, f"{base_name}_debug_overlay.png")
         draw_debug_overlay(stage1_res.normalized_image_path, stage2_res, debug_path)
@@ -206,6 +223,8 @@ def run_pipeline(
                 "ocr_status": stage2b_dict["status"],
                 "ocr_region_count": stage2b_dict["region_count"],
                 "debug_overlay_path": debug_path,
+                "raw_overlay_path": raw_debug_path,
+                "cv_refine": cv_report,
             },
         )
 
