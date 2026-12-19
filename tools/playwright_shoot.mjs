@@ -164,6 +164,15 @@ async function main() {
       reducedMotion: "reduce",        // stable screenshots, and the loop never compares animation
     });
     const page = await context.newPage();
+    const pageErrors = [];
+    page.on("pageerror", (err) => {
+      pageErrors.push(String((err && err.message) || err));
+    });
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        pageErrors.push(`console.error: ${msg.text()}`);
+      }
+    });
     const navigationStart = Date.now();
     let renders = 0;
     // A reload caused by Vite's dependency optimizer lands mid-wait; retry the navigation rather
@@ -189,6 +198,8 @@ async function main() {
                 "would score as a blank design (pass allow_blank to keep it)",
               debug_path: blankTarget,
               mounted: false,
+              page_errors: pageErrors,
+              ...(pageErrors.length ? { detail: pageErrors.join(" | ") } : {}),
             },
             1,
           );
