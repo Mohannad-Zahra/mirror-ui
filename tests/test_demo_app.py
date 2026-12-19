@@ -54,6 +54,10 @@ def test_iter_pipeline_events_mock_mode_streams_and_bundles(tmp_path: Path):
 
     zip_path = Path(final["zip_path"])
     assert zip_path.exists()
+    dl_files = final["download_files"]
+    assert str(zip_path) in dl_files
+    assert any(Path(p).name == "ui_tree.json" for p in dl_files)
+    assert any("debug_overlay" in Path(p).name for p in dl_files)
     with zipfile.ZipFile(zip_path, "r") as zf:
         names = set(zf.namelist())
         for required in (
@@ -83,6 +87,8 @@ def test_build_demo_instantiates_with_side_by_side_and_upload_tab():
     assert "Playwright Rendered React+Tailwind Output" in labels
     assert "Upload & Preview Output" in labels
     assert "Upload Generated .zip or App.jsx" in labels
+    assert "CV Refine Boxes" in labels
+    assert "Download Produced Files (.zip project, ui_tree.json, overlays, render)" in labels
 
 
 def test_extract_uploaded_bundle_zip_and_jsx(tmp_path: Path):

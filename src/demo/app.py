@@ -35,7 +35,10 @@ from src.evaluation._pipeline2_helper import evaluate_one_uir_async
 from src.vision.pipeline import run_pipeline
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SAMPLE_FIXTURES: Tuple[str, ...] = ("tests/fixtures/cards_page.png",)
+SAMPLE_FIXTURES: Tuple[str, ...] = (
+    "tests/fixtures/cards_page.png",
+    "tests/fixtures/landing_page.png",
+)
 
 DEMO_CSS = """
 :root, .gradio-container {
@@ -87,6 +90,27 @@ button.primary {
 button.primary:hover {
     background-color: var(--mirror-warm-hover) !important;
     border-color: var(--mirror-warm-hover) !important;
+}
+/* Ensure high-contrast tab labels on the light canvas regardless of browser dark mode */
+.tab-nav, [role="tablist"] {
+    border-bottom: 1px solid var(--mirror-border) !important;
+}
+.tab-nav button, [role="tablist"] button[role="tab"] {
+    color: #475569 !important;
+    background: transparent !important;
+    font-weight: 500 !important;
+    opacity: 1 !important;
+}
+.tab-nav button:hover, [role="tablist"] button[role="tab"]:hover {
+    color: #1E293B !important;
+}
+.tab-nav button.selected, [role="tablist"] button[role="tab"][aria-selected="true"] {
+    color: #1E293B !important;
+    font-weight: 700 !important;
+    border-bottom: 2px solid var(--mirror-warm) !important;
+}
+.prose, .markdown-text, label, .mirror-downloads {
+    color: #1E293B !important;
 }
 """
 
@@ -326,6 +350,19 @@ def _collect_generated_files(codegen_dir: Path) -> Dict[str, str]:
     return collected
 
 
+def _maybe_build_deep_metrics(mock_llm: bool, device: Optional[str] = None) -> Optional[Any]:
+    """Build TorchDeepMetrics when not mocking and open_clip is installed."""
+    if mock_llm:
+        return None
+    try:
+        import open_clip  # noqa: F401
+        from src.codegen.visual_metrics import TorchDeepMetrics
+
+        return TorchDeepMetrics(device=device or "cpu")
+    except Exception:
+        return None
+
+
 def iter_pipeline_events(
     input_path: Path,
     *,
@@ -333,7 +370,9 @@ def iter_pipeline_events(
     modality_override: str = "auto",
     mock_llm: bool = False,
     render: bool = True,
+    cv_refine: bool = True,
     vlm_engine: Optional[Any] = None,
+    deep_metrics: Optional[Any] = None,
     work_root: Optional[Path] = None,
 ) -> Iterator[Dict[str, Any]]:
     """
@@ -360,6 +399,8 @@ def iter_pipeline_events(
         "feed": "\n".join(feed_lines),
         "input_image_path": str(input_path) if input_path.suffix.lower() != ".pdf" else None,
         "overlay_path": None,
+        "raw_overlay_path": None,
+        "uir_path": None,
         "uir_tree": None,
         "score_rows": [],
         "syntax_summary": "Pending...",
@@ -367,6 +408,7 @@ def iter_pipeline_events(
         "render_path": None,
         "files": {},
         "zip_path": None,
+        "download_files": [],
         "done": False,
         "error": None,
     }
@@ -395,10 +437,12 @@ def iter_pipeline_events(
                 run_ocr=not mock_llm,
                 on_stage=_on_stage,
                 modality_override=modality_override,
+                cv_refine=cv_refine,
             )
             uir_path = Path(p1_res["uir_path"])
             resolved_profile = None if mock_llm else get_profile(profile_name)
             norm_img = Path(p1_res["stage1_preprocessing"]["normalized_image_path"])
+            resolved_deep = deep_metrics if deep_metrics is not None else _maybe_build_deep_metrics(mock_llm)
 
             asyncio.run(
                 evaluate_one_uir_async(
@@ -409,6 +453,7 @@ def iter_pipeline_events(
                     use_loops=True,
                     render=do_render,
                     input_image=norm_img,
+                    deep_metrics=resolved_deep,
                     work_dir=p2_dir,
                     on_stage=_on_stage,
                     project_dir=project_dir,
@@ -461,12 +506,25 @@ def iter_pipeline_events(
             overlay = payload.get("debug_overlay_path")
             if overlay and Path(overlay).exists():
                 state["overlay_path"] = overlay
+            raw_overlay = payload.get("raw_overlay_path")
+            if raw_overlay and Path(raw_overlay).exists():
+                state["raw_overlay_path"] = raw_overlay
+            cv_info = payload.get("cv_refine") or {}
+            cv_note = ""
+            if cv_info:
+                cv_note = (
+                    f" | cv_refine=+{cv_info.get('added', 0)} added, "
+                    f"{cv_info.get('relabeled', 0)} relabeled, {cv_info.get('snapped', 0)} snapped"
+                )
             feed_lines.append(
-                f"[{elapsed:6.2f}s] Stage 2A/2B VLM + OCR | vlm={payload.get('vlm_status')} ({payload.get('elements_count')} elements) | ocr={payload.get('ocr_status')} ({payload.get('ocr_region_count')} regions)"
+                f"[{elapsed:6.2f}s] Stage 2A/2B VLM + OCR | vlm={payload.get('vlm_status')} "
+                f"({payload.get('elements_count')} elements) | ocr={payload.get('ocr_status')} "
+                f"({payload.get('ocr_region_count')} regions){cv_note}"
             )
         elif stage_name == "stages3_7":
             uir_path_str = payload.get("uir_path")
             if uir_path_str and Path(uir_path_str).exists():
+                state["uir_path"] = uir_path_str
                 state["uir_tree"] = json.loads(Path(uir_path_str).read_text(encoding="utf-8"))
             feed_lines.append(
                 f"[{elapsed:6.2f}s] Stages 3-7 UIR Assembly | schema_valid={payload.get('schema_valid')} | top_elements={payload.get('elements_count')}"
@@ -526,7 +584,18 @@ def iter_pipeline_events(
         elif stage_name == "bundle_ready":
             state["zip_path"] = payload.get("zip_path")
             state["files"] = payload.get("files") or {}
-            feed_lines.append(f"[{elapsed:6.2f}s] Bundle Ready | {Path(state['zip_path']).name}")
+            dl: List[str] = []
+            for p in (
+                state.get("zip_path"),
+                state.get("uir_path"),
+                state.get("overlay_path"),
+                state.get("raw_overlay_path"),
+                state.get("render_path"),
+            ):
+                if p and Path(p).exists() and p not in dl:
+                    dl.append(p)
+            state["download_files"] = dl
+            feed_lines.append(f"[{elapsed:6.2f}s] Bundle Ready | {Path(state['zip_path']).name} ({len(dl)} downloadable file(s))")
             state["done"] = True
 
         state["feed"] = "\n".join(feed_lines)
@@ -585,6 +654,11 @@ def build_demo(
                 value=default_profile if default_profile in ("laptop", "benchmark") else "laptop",
                 scale=1,
             )
+            cv_refine_input = gr.Checkbox(
+                label="CV Refine Boxes",
+                value=True,
+                scale=1,
+            )
             run_btn = gr.Button("Run Pipeline", variant="primary", scale=1)
 
         feed_box = gr.Textbox(
@@ -593,6 +667,13 @@ def build_demo(
             max_lines=14,
             interactive=False,
             elem_classes=["mirror-feed"],
+        )
+
+        quick_downloads = gr.File(
+            label="Download Produced Files (.zip project, ui_tree.json, overlays, render)",
+            file_count="multiple",
+            interactive=False,
+            elem_classes=["mirror-downloads"],
         )
 
         with gr.Tabs():
@@ -689,7 +770,7 @@ def build_demo(
                 res["metric_rows"],
             )
 
-        def _on_run(uploaded: Optional[str], sample: str, modality: str, profile: str):
+        def _on_run(uploaded: Optional[str], sample: str, modality: str, profile: str, cv_refine: bool):
             target: Optional[Path] = None
             if uploaded:
                 target = Path(uploaded)
@@ -705,6 +786,7 @@ def build_demo(
                 modality_override=modality,
                 mock_llm=mock_llm,
                 render=render,
+                cv_refine=bool(cv_refine),
                 vlm_engine=vlm_engine,
             ):
                 files_map = state.get("files") or {}
@@ -712,6 +794,7 @@ def build_demo(
                 default_file = "src/App.jsx" if "src/App.jsx" in files_map else (file_keys[0] if file_keys else None)
                 yield (
                     state.get("feed", ""),
+                    state.get("download_files") or None,
                     state.get("overlay_path"),
                     state.get("uir_tree"),
                     state.get("syntax_summary", ""),
@@ -727,9 +810,10 @@ def build_demo(
 
         run_btn.click(
             fn=_on_run,
-            inputs=[upload_input, sample_input, modality_input, profile_input],
+            inputs=[upload_input, sample_input, modality_input, profile_input, cv_refine_input],
             outputs=[
                 feed_box,
+                quick_downloads,
                 overlay_img,
                 uir_json,
                 syntax_md,
