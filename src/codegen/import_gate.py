@@ -26,13 +26,14 @@ import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
 
 TEMPLATE_DIR = Path(__file__).resolve().parents[2] / "tools" / "react_template"
 
 REASON_UNRESOLVED_IMPORT = "UnresolvedImport"
 REASON_UNRESOLVED_LOCAL = "UnresolvedLocalImport"
-IMPORT_CODES = frozenset({REASON_UNRESOLVED_IMPORT, REASON_UNRESOLVED_LOCAL})
+REASON_UNRESOLVED_EXPORT = "UnresolvedExport"
+IMPORT_CODES = frozenset({REASON_UNRESOLVED_IMPORT, REASON_UNRESOLVED_LOCAL, REASON_UNRESOLVED_EXPORT})
 
 # Resolved by Vite/React itself, never listed in a project's own dependencies beyond react-dom.
 _ALWAYS_OK = frozenset({"react", "react-dom"})
@@ -108,6 +109,18 @@ def allowed_packages(template_dir: Optional[Path] = None) -> List[str]:
     return sorted(set(declared_packages(template_dir)) | _ALWAYS_OK)
 
 
+@lru_cache(maxsize=4)
+def _lucide_exports(template_dir: str) -> Optional[FrozenSet[str]]:
+    """Exported icon names from installed `lucide-react` ESM bundle, or None if unavailable."""
+    esm_path = Path(template_dir).parent / "node_modules" / "lucide-react" / "dist" / "esm" / "lucide-react.js"
+    try:
+        text = esm_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    names = frozenset(re.findall(r"\bas\s+([A-Za-z_$][\w$]*)", text))
+    return names if names else None
+
+
 # --- parsing ------------------------------------------------------------------
 
 def _parse_clause(clause: str) -> Tuple[Optional[str], Optional[str], List[Tuple[str, str]]]:
@@ -181,6 +194,16 @@ def check_imports(path: str, source: str, files: Optional[Iterable[str]] = None,
                                           f"files. Create it or import an existing component."})
             continue
         if ref.package in allowed or ref.spec.startswith("node:"):
+            if ref.package == "lucide-react" and ref.named:
+                exports = _lucide_exports(str(template_dir or TEMPLATE_DIR))
+                if exports is not None:
+                    for imported, _local in ref.named:
+                        if imported not in exports:
+                            errors.append({
+                                "line": ref.line, "col": 1, "code": REASON_UNRESOLVED_EXPORT,
+                                "message": f'"{imported}" is not exported by "lucide-react". '
+                                           "Use a real lucide-react icon name or replace it with plain HTML/SVG.",
+                            })
             continue
         errors.append({
             "line": ref.line, "col": 1, "code": REASON_UNRESOLVED_IMPORT, "shim": _shimmable(ref),

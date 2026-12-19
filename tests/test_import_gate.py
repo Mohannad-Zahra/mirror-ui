@@ -105,3 +105,31 @@ def test_bundle_zip_never_ships_an_undeclared_import(tmp_path):
     for name, text in shipped.items():
         for ref in ig.parse_imports(text):
             assert ref.is_relative or ref.package in declared, (name, ref.spec)
+
+
+def test_lucide_named_export_validation_catches_hallucinated_icon():
+    bad = 'import { Home, LucideLogo } from "lucide-react";\nexport default () => <Home />;\n'
+    errors = ig.check_imports("src/components/Header.jsx", bad, {"src/components/Header.jsx": bad})
+    assert len(errors) == 1
+    assert errors[0]["code"] == ig.REASON_UNRESOLVED_EXPORT
+    assert "LucideLogo" in errors[0]["message"]
+
+
+def test_bundle_zip_refuses_unresolved_lucide_export(tmp_path):
+    import pytest
+    from src.demo.app import _build_bundle_zip
+
+    codegen = tmp_path / "codegen"
+    (codegen / "src" / "components").mkdir(parents=True)
+    (codegen / "src" / "components" / "Header.jsx").write_text(
+        'import { LucideLogo } from "lucide-react";\nexport default () => <LucideLogo />;\n',
+        encoding="utf-8",
+    )
+    (codegen / "src" / "App.jsx").write_text(
+        'import Header from "./components/Header";\nexport default () => <Header />;\n',
+        encoding="utf-8",
+    )
+    uir = tmp_path / "ui_tree.json"
+    uir.write_text("{}", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="LucideLogo"):
+        _build_bundle_zip(tmp_path / "out.zip", uir, codegen)
