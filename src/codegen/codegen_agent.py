@@ -30,6 +30,7 @@ import re
 import urllib.request
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, Optional, Union
 
+from src.codegen.import_gate import allowed_packages
 from src.codegen.rag.retrieval import format_few_shot
 
 ChatFn = Callable[[List[Dict[str, str]]], str]
@@ -84,6 +85,9 @@ SYSTEM_PROMPT = (
     "Rules:\n"
     "- Use Tailwind utility classes only: no inline styles, no CSS files, no CSS modules.\n"
     "- Use semantic HTML (button, nav, header, form, input, img, h1-h6, p, ul/li) where it fits.\n"
+    f"- Import only from these installed packages: {', '.join(allowed_packages())}. Any other package "
+    "(Chakra, MUI, Bootstrap, shadcn, react-router...) is NOT installed and breaks the page: build "
+    "those pieces from plain HTML + Tailwind. Icons: `lucide-react`; conditional classes: `clsx`.\n"
     "- Copy every `text` value exactly, character for character. Never fix, translate or reword it.\n"
     "- Hex colors in style_hints become arbitrary values, e.g. background \"#2563eb\" -> bg-[#2563eb].\n"
     "- A node of type `component_list` renders its `component` once per entry in `items`, using "
@@ -100,7 +104,8 @@ SYSTEM_PROMPT = (
 )
 
 OUTPUT_INSTRUCTIONS = (
-    "Return ONLY the JSX source of one component file: imports (if any), the function, "
+    "Return ONLY the JSX source of one component file: imports (only from the installed packages "
+    "above, or relative paths to files that exist), the function, "
     "and `export default`. No markdown code fences, no explanation before or after the code."
 )
 

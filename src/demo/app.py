@@ -14,6 +14,7 @@ CLI:
 import argparse
 import asyncio
 import json
+import logging
 import os
 import queue
 import shutil
@@ -29,10 +30,13 @@ import gradio as gr
 
 from configs.profiles import get_profile
 from src.codegen.browser_render import DEFAULT_VIEWPORT, render_page, viewport_from_image
+from src.codegen.import_gate import REASON_UNRESOLVED_IMPORT, check_imports, shim_unresolved_imports
 from src.codegen.render_project import SHELL_FILES, TEMPLATE_DIR, TOOLS_DIR
 from src.codegen.visual_comparison import compare_render
 from src.evaluation._pipeline2_helper import evaluate_one_uir_async
 from src.vision.pipeline import run_pipeline
+
+log = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SAMPLE_FIXTURES: Tuple[str, ...] = (
@@ -192,12 +196,26 @@ def _build_bundle_zip(
             zf.write(uir_path, arcname="ui_tree.json")
             written.add("ui_tree.json")
         if codegen_dir.exists():
-            for file_path in sorted(codegen_dir.rglob("*")):
-                if file_path.is_file() and file_path.name != "render.png":
-                    rel = file_path.relative_to(codegen_dir).as_posix()
-                    if rel not in written:
-                        zf.write(file_path, arcname=rel)
-                        written.add(rel)
+            code_files = {
+                p.relative_to(codegen_dir).as_posix(): p
+                for p in sorted(codegen_dir.rglob("*"))
+                if p.is_file() and p.name != "render.png"
+            }
+            for rel, file_path in code_files.items():
+                if rel in written:
+                    continue
+                if rel.endswith((".jsx", ".js", ".tsx")):
+                    # Last line of defence: the zip must run after a plain `npm install`, so any
+                    # import the shell's package.json does not declare is inlined, never shipped.
+                    text = file_path.read_text(encoding="utf-8", errors="replace")
+                    if any(e["code"] == REASON_UNRESOLVED_IMPORT for e in check_imports(rel, text, code_files)):
+                        text, shimmed = shim_unresolved_imports(text)
+                        if shimmed:
+                            log.warning("%s: inlined fallbacks for uninstalled package(s) %s", rel, shimmed)
+                    zf.writestr(rel, text)
+                else:
+                    zf.write(file_path, arcname=rel)
+                written.add(rel)
     return bundle_path
 
 

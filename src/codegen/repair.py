@@ -45,11 +45,14 @@ MIN_CHANGED_LINES = 3
 _NUMBERED = re.compile(r"^\s*(\d+)\s*[|:]\s?", re.M)
 
 SYSTEM_PROMPT = (
-    "You repair JSX syntax errors in React components. You are given one file and the exact parser "
-    "errors for it.\n"
+    "You repair errors in React components. You are given one file and the exact errors for it "
+    "(JSX parse errors, or imports that do not resolve).\n"
     "Rules:\n"
-    "- Fix ONLY the errors listed. Change nothing else: no renaming, no reformatting, no new "
-    "imports, no comments, no 'improvements'.\n"
+    "- Fix ONLY the errors listed. Change nothing else: no renaming, no reformatting, no "
+    "comments, no 'improvements'.\n"
+    "- For an import error: the package is not installed. Delete that import and replace what it "
+    "supplied with plain HTML elements + Tailwind classes (or an installed package named in the "
+    "error). Never add a package that is not named in the error.\n"
     "- Keep every line that is not implicated by an error byte-identical.\n"
     "- Return the complete corrected file as plain text: no markdown fences, no line numbers, no "
     "explanation before or after the code."

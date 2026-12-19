@@ -44,6 +44,8 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from configs.config import MAX_REPAIR_ATTEMPTS
+from src.codegen.import_gate import (IMPORT_CODES, REASON_UNRESOLVED_IMPORT, check_imports,
+                                     shim_unresolved_imports)
 
 log = logging.getLogger(__name__)
 
@@ -245,6 +247,10 @@ def classify_error(error: Dict[str, Any], source: str) -> str:
         return UNRECOVERABLE
     if code in NEEDS_MODEL_CODES:
         return NEEDS_MODEL
+    if code == REASON_UNRESOLVED_IMPORT:
+        # An unknown UI library that only supplies components is fixed by inlining fallbacks; any
+        # other unresolved import (hooks, namespaces, aliases) needs the model.
+        return AUTO_FIXABLE if error.get("shim") else NEEDS_MODEL
     if code == REASON_UNEXPECTED_TOKEN:
         # A trailing comma between attributes is the one generic UnexpectedToken that a string
         # edit can fix. The decision is made on the error's own position, never on "does the file
@@ -432,7 +438,8 @@ class ValidationOutcome:
 
 async def validate_files(files: Dict[str, str], *, validator: Optional[Callable[..., Awaitable]] = None,
                         node: str = "node", tool: Optional[Path] = None,
-                        max_rounds: int = 2, autofix: bool = True) -> ValidationOutcome:
+                        max_rounds: int = 2, autofix: bool = True,
+                         check_import_targets: bool = True) -> ValidationOutcome:
     """Validate a batch, auto-fix what a string edit can fix, and report what needs the model.
 
     files:      {relative path: jsx source}. Paths are preserved exactly, so `src/App.jsx` stays
@@ -462,7 +469,9 @@ async def validate_files(files: Dict[str, str], *, validator: Optional[Callable[
             result = await validator(list(content), cwd=workdir)
             any_fixed = False
             for path, source in list(content.items()):
-                errors = result.get(path) or []
+                errors = list(result.get(path) or [])
+                if check_import_targets and not any(e.get("code") == REASON_FILE_READ for e in errors):
+                    errors.extend(check_imports(path, source, content))
                 report = reports[path]
                 report.errors = errors
                 report.rounds = round_number
@@ -474,6 +483,11 @@ async def validate_files(files: Dict[str, str], *, validator: Optional[Callable[
                     continue
                 if report.classification == AUTO_FIXABLE and autofix:
                     fixed_source, removed = fix_attribute_commas(source, errors)
+                    if any(e.get("code") in IMPORT_CODES for e in errors):
+                        fixed_source, shimmed = shim_unresolved_imports(fixed_source)
+                        removed += len(shimmed)
+                        if shimmed:
+                            log.info("%s: inlined fallbacks for uninstalled package(s) %s", path, shimmed)
                     if removed and fixed_source != source:
                         content[path] = fixed_source
                         autofixed.add(path)
