@@ -22,8 +22,10 @@ from configs.profiles import available_profiles, get_profile
 from src.codegen.assembly import COMPILING_STATUSES, assemble
 from src.codegen.browser_render import DEFAULT_VIEWPORT, render_page, viewport_from_image
 from src.codegen.componentization import componentize
+from src.codegen.correction import make_correction, run_correction_loop_async
 from src.codegen.fanout import generate_tree
 from src.codegen.ingestion import UIRValidationError, ingest_ui_tree
+from src.codegen.layout_compiler import compile_uir_to_jsx
 from src.codegen.llm_client import LLMRouter, chat_for
 from src.codegen.rag.embeddings import get_embedder
 from src.codegen.rag.retrieval import RAGRetrievalTool
@@ -76,6 +78,8 @@ async def run_codegen_async(
     use_loops: bool = True,
     mock_llm: bool = False,
     validator: Optional[Any] = None,
+    arm: int = 1,
+    no_correction: bool = False,
 ) -> int:
     """Execute Pipeline 2 end-to-end and return process exit code (0 or 1)."""
     if debug_trace is not None:
@@ -105,8 +109,20 @@ async def run_codegen_async(
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
+    visual_context: Optional[Dict[str, Any]] = None
+    sibling_vc = input_path.parent / "visual_context.json"
+    if sibling_vc.is_file():
+        try:
+            loaded_vc = json.loads(sibling_vc.read_text(encoding="utf-8"))
+            if isinstance(loaded_vc, dict):
+                visual_context = loaded_vc
+        except Exception:
+            visual_context = None
+
     if mock_llm:
         chat_factory = build_mock_chat_for_role()
+    elif arm == 3:
+        chat_factory = None
     else:
         resolved_profile = get_profile(profile_name)
         router = LLMRouter(resolved_profile)
@@ -130,15 +146,31 @@ async def run_codegen_async(
             retrieval_tool = RAGRetrievalTool(store)
 
         rag_fn = _make_rag_lookup(retrieval_tool)
-        with stage_span("CodeGenAgent", component="src.codegen.fanout.generate_tree", use_rag=use_rag):
-            gen_res = await generate_tree(
-                doc["root"],
-                chat_factory,
-                rag_examples=rag_fn,
-                component_entries=component_entries or None,
-            )
+        comp_names: Dict[str, str] = {}
+        with stage_span("CodeGenAgent", component="src.codegen.fanout.generate_tree", use_rag=use_rag, arm=arm):
+            if arm in (2, 3):
+                files = compile_uir_to_jsx(doc, visual_context=visual_context)
+            elif arm == 0:
+                gen_res = await generate_tree(
+                    doc["root"],
+                    chat_factory,
+                    rag_examples=rag_fn,
+                    component_entries=component_entries or None,
+                )
+                files = dict(gen_res.files)
+                comp_names = dict(gen_res.component_names)
+            else:
+                gen_res = await generate_tree(
+                    doc["root"],
+                    chat_factory,
+                    rag_examples=rag_fn,
+                    component_entries=component_entries or None,
+                    visual_context=visual_context,
+                    image_dimensions=doc.get("image_dimensions"),
+                )
+                files = dict(gen_res.files)
+                comp_names = dict(gen_res.component_names)
 
-        files = dict(gen_res.files)
         validation_status = STATUS_SYNTAX_FAILED
         syntax_repairs = 0
 
@@ -153,9 +185,13 @@ async def run_codegen_async(
                 )
                 return 1
             else:
-                repair_fn = make_repair(chat_factory) if (use_loops and not mock_llm) else None
+                repair_fn = (
+                    make_repair(chat_factory)
+                    if (use_loops and not mock_llm and arm in (1, 2) and chat_factory is not None)
+                    else None
+                )
                 val_kwargs = {"validator": validator} if validator is not None else {}
-                if use_loops:
+                if use_loops and arm != 3:
                     syntax_out = await run_syntax_loop(files, repair=repair_fn, **val_kwargs)
                 else:
                     syntax_out = await validate_files(files, **val_kwargs)
@@ -170,33 +206,74 @@ async def run_codegen_async(
         if render and compiled:
             viewport = viewport_from_image(str(input_image)) if input_image else DEFAULT_VIEWPORT
             screenshot_path = tmp_path / "render.png"
-            with stage_span("BrowserRenderAgent", viewport=f"{viewport[0]}x{viewport[1]}"):
-                rr = await render_page(
-                    files,
-                    viewport=viewport,
-                    screenshot_path=screenshot_path,
-                    project_dir=None,
-                    collect_boxes=True,
-                )
-            if not rr.ok or rr.screenshot is None:
-                print(
-                    f"Error: Playwright render failed at stage={rr.stage}: {rr.error or rr.detail or rr.stderr}",
-                    file=sys.stderr,
-                )
-                return 1
+            comparator = VisualComparator(deep=None)
 
-            with stage_span("VisualComparisonAgent", input_image=str(input_image) if input_image else ""):
-                cmp = compare_render(
-                    doc,
-                    rr.screenshot,
-                    rr.boxes,
-                    input_image=str(input_image) if input_image else None,
-                    render_size=rr.viewport or viewport,
-                    comparator=VisualComparator(deep=False),
-                    decide=True,
-                )
-                visual_composite = cmp.composite
-                correction_iterations = 1
+            async def _eval_render(cand_files: Dict[str, str]) -> Dict[str, Any]:
+                with stage_span("BrowserRenderAgent", viewport=f"{viewport[0]}x{viewport[1]}"):
+                    rr = await render_page(
+                        cand_files,
+                        viewport=viewport,
+                        screenshot_path=screenshot_path,
+                        project_dir=None,
+                        collect_boxes=True,
+                    )
+                if not rr.ok or rr.screenshot is None:
+                    raise RuntimeError(
+                        f"Playwright render failed at stage={rr.stage}: {rr.error or rr.detail or rr.stderr}"
+                    )
+                with stage_span("VisualComparisonAgent", input_image=str(input_image) if input_image else ""):
+                    cmp = compare_render(
+                        doc,
+                        rr.screenshot,
+                        rr.boxes,
+                        input_image=str(input_image) if input_image else None,
+                        render_size=rr.viewport or viewport,
+                        comparator=comparator,
+                        decide=True,
+                        rendered_texts=rr.rendered_texts or None,
+                        dom_styles=rr.dom_styles or None,
+                        visual_context=visual_context,
+                    )
+                state = dict(cmp.to_state())
+                state.update({
+                    "visual_matching": cmp.matching,
+                    "visual_style_discrepancies": [],
+                    "visual_text_discrepancies": [
+                        {"text": t, "reason": f"missing OCR text: {t}"}
+                        for t in (cmp.missing_texts or ())
+                    ],
+                    "render_console_errors": list(rr.console_errors or ()),
+                    "render_is_blank_page": bool(getattr(rr, "is_blank_page", False)),
+                })
+                return state
+
+            try:
+                if not no_correction and arm in (1, 2):
+                    corr_fn = (
+                        make_correction(chat_factory)
+                        if (not mock_llm and chat_factory is not None)
+                        else None
+                    )
+                    loop_res = await run_correction_loop_async(
+                        files,
+                        evaluate=_eval_render,
+                        correct=corr_fn,
+                        component_names=comp_names,
+                        ui_tree=doc,
+                        visual_context=visual_context,
+                    )
+                    files = dict(loop_res.files)
+                    correction_iterations = len(loop_res.history)
+                    visual_composite = (
+                        loop_res.best.score if loop_res.best.found else None
+                    )
+                else:
+                    final_state = await _eval_render(files)
+                    visual_composite = final_state.get("visual_composite")
+                    correction_iterations = 1
+            except Exception as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 1
 
         with stage_span("OutputAssemblyAgent", output_dir=str(output_dir)):
             assembly = assemble(
@@ -240,6 +317,18 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--render", dest="render", action="store_true", help="Render generated JSX via Playwright")
     parser.add_argument("--no-render", dest="render", action="store_false", help="Skip Playwright rendering (default)")
     parser.set_defaults(render=False)
+    parser.add_argument(
+        "--arm",
+        type=int,
+        default=1,
+        choices=[0, 1, 2, 3],
+        help="Evaluation arm (0=baseline, 1=visual+correction, 2=compiler+patches, 3=compiler only)",
+    )
+    parser.add_argument(
+        "--no-correction",
+        action="store_true",
+        help="Disable closed-loop visual correction when --render is enabled",
+    )
     parser.add_argument("--no-rag", action="store_true", help="Disable RAG pattern retrieval")
     parser.add_argument("--no-loops", action="store_true", help="Disable syntax repair loop")
     parser.add_argument("--mock-llm", action="store_true", help="Use deterministic mock LLM responses")
@@ -261,6 +350,8 @@ def main(argv: Optional[Sequence[str]] = None, *, validator: Optional[Any] = Non
             use_loops=not args.no_loops,
             mock_llm=args.mock_llm,
             validator=validator,
+            arm=args.arm,
+            no_correction=args.no_correction,
         )
     )
 

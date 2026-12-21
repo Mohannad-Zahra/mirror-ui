@@ -44,6 +44,36 @@ from src.vision.pipeline import run_pipeline
 
 log = logging.getLogger(__name__)
 
+_RAG_TOOL_LOCK = threading.Lock()
+_RAG_TOOL_SINGLETON: Optional[Any] = None
+_RAG_TOOL_INITIALIZED = False
+
+
+def _get_rag_tool() -> Optional[Any]:
+    """Cached singleton loader for RAGRetrievalTool from RAG_PERSIST_DIR."""
+    global _RAG_TOOL_SINGLETON, _RAG_TOOL_INITIALIZED
+    if _RAG_TOOL_INITIALIZED:
+        return _RAG_TOOL_SINGLETON
+    with _RAG_TOOL_LOCK:
+        if _RAG_TOOL_INITIALIZED:
+            return _RAG_TOOL_SINGLETON
+        try:
+            from src.codegen.rag.embeddings import get_embedder
+            from src.codegen.rag.retrieval import RAGRetrievalTool
+            from src.codegen.rag.store import PatternStore
+
+            persist_dir = Path(os.environ.get("RAG_PERSIST_DIR", str(REPO_ROOT / "data" / "rag_store")))
+            store = PatternStore(persist_dir=persist_dir, embedder=get_embedder(None))
+            if not persist_dir.exists() or not any(persist_dir.iterdir()):
+                store.build(reset=True)
+            _RAG_TOOL_SINGLETON = RAGRetrievalTool(store)
+        except Exception as exc:
+            log.warning("RAGRetrievalTool unavailable, disabling RAG: %s", exc)
+            _RAG_TOOL_SINGLETON = None
+        finally:
+            _RAG_TOOL_INITIALIZED = True
+    return _RAG_TOOL_SINGLETON
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SAMPLE_FIXTURES: Tuple[str, ...] = (
     "tests/fixtures/cards_page.png",
@@ -498,6 +528,7 @@ def iter_pipeline_events(
                     use_loops=True,
                     render=do_render,
                     input_image=norm_img,
+                    retrieval_tool=_get_rag_tool() if not mock_llm else None,
                     deep_metrics=resolved_deep,
                     work_dir=p2_dir,
                     on_stage=_on_stage,
