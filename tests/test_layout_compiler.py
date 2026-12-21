@@ -1,0 +1,242 @@
+"""Tests for src/codegen/layout_compiler.py (Phase 4 deterministic layout compiler)."""
+
+import asyncio
+import json
+import shutil
+from pathlib import Path
+
+import pytest
+
+from src.codegen.layout_compiler import (
+    ALL_UIR_NODE_TYPES,
+    compile_single_node_jsx,
+    compile_uir_to_jsx,
+    compute_node_geometry,
+)
+from src.codegen.syntax_gate import DEFAULT_TOOL, STATUS_PASSED, validate_files
+
+TOOLS_DIR = Path(__file__).resolve().parent.parent / "tools"
+NODE = shutil.which("node")
+HAS_BABEL = NODE is not None and (TOOLS_DIR / "node_modules" / "@babel" / "parser").exists() and DEFAULT_TOOL.exists()
+needs_babel = pytest.mark.skipif(not HAS_BABEL, reason="Node.js and/or tools/node_modules/@babel/parser not installed")
+
+
+def _node(nid, ntype, x=0, y=0, w=200, h=48, text=None, children=(), **extra):
+    out = {
+        "id": nid,
+        "type": ntype,
+        "bounds": {"x": x, "y": y, "w": w, "h": h},
+        "text": text,
+        "child_text_nodes": [],
+        "style_hints": {"background": None, "border": None, "rounded": None, "shadow": None},
+        "direction": "none",
+        "gap": "none",
+        "align": "start",
+        "justify": "start",
+        "children": list(children),
+    }
+    out.update(extra)
+    return out
+
+
+def _landing_uir():
+    gt = json.loads((Path(__file__).resolve().parent / "fixtures" / "landing_page_gt.json").read_text(encoding="utf-8"))
+    w, h = gt["size"]
+    children = []
+    for idx, el in enumerate(gt["elements"]):
+        b = el["bounds"]
+        children.append(
+            _node(
+                f"{el['type']}_{idx}",
+                el["type"],
+                x=b["x"],
+                y=b["y"],
+                w=b["w"],
+                h=b["h"],
+                text=f"{el['type'].title()} {idx}",
+            )
+        )
+    return {
+        "image_dimensions": {"width": w, "height": h},
+        "root": _node("root_page", "container", x=0, y=0, w=w, h=h, direction="column", children=children),
+    }
+
+
+# --- geometry projection ----------------------------------------------------
+
+def test_compute_node_geometry_excludes_full_width_bands_from_content_max_w():
+    tree = {
+        "image_dimensions": {"width": 1280, "height": 800},
+        "root": _node(
+            "root",
+            "container",
+            0, 0, 1280, 800,
+            children=[
+                _node("nav", "header", 0, 0, 1280, 64),
+                _node("hero_card", "card", 140, 100, 1000, 240),
+                _node("cta", "button", 140, 380, 180, 48),
+            ],
+        ),
+    }
+    geom = compute_node_geometry(tree)
+    assert geom["canvas"] == {"w": 1280, "h": 800, "content_max_w": 1000}
+    assert geom["nodes"]["nav"]["is_full_width"] is True
+    assert geom["nodes"]["hero_card"]["is_full_width"] is False
+    assert geom["nodes"]["cta"]["w_pct"] == round(180 / 1280, 4)
+
+
+def test_compute_node_geometry_falls_back_to_canvas_w_when_all_full_width():
+    tree = {
+        "image_dimensions": {"width": 1440, "height": 900},
+        "root": _node("root", "container", 0, 0, 1440, 900, children=[
+            _node("band", "section", 0, 0, 1400, 200),
+        ]),
+    }
+    geom = compute_node_geometry(tree)
+    assert geom["canvas"]["content_max_w"] == 1440
+
+
+# --- all 26 node types ------------------------------------------------------
+
+def test_compiles_all_26_uir_node_types_with_data_uir_id():
+    children = [
+        _node(f"n_{t}", t, x=20, y=i * 40, w=220, h=36, text=f"Sample {t}")
+        for i, t in enumerate(ALL_UIR_NODE_TYPES)
+    ]
+    tree = {
+        "image_dimensions": {"width": 1280, "height": 1200},
+        "root": _node("root", "container", 0, 0, 1280, 1200, direction="column", children=children),
+    }
+    files = compile_uir_to_jsx(tree)
+    assert list(files) == ["src/App.jsx"]
+    jsx = files["src/App.jsx"]
+    assert "export default function App()" in jsx
+    for t in ALL_UIR_NODE_TYPES:
+        assert f'data-uir-id="n_{t}"' in jsx, f"missing data-uir-id for node type {t}"
+
+
+# --- escaping & input inference --------------------------------------------
+
+def test_jsx_text_is_safely_escaped():
+    tree = _node(
+        "root",
+        "container",
+        0, 0, 800, 400,
+        children=[
+            _node("t1", "text_block", 10, 10, 300, 40, text="Price < $50 & {tax} > 0"),
+            _node("b1", "button", 10, 60, 180, 44, text="Save & Continue <Now>"),
+        ],
+    )
+    jsx = compile_uir_to_jsx(tree)["src/App.jsx"]
+    assert "Price &lt; $50 &amp; &#123;tax&#125; &gt; 0" in jsx
+    assert "Save &amp; Continue &lt;Now&gt;" in jsx
+
+
+@pytest.mark.parametrize("placeholder,expected_type", [
+    ("Enter your email address", "email"),
+    ("Password", "password"),
+    ("Search products...", "search"),
+    ("Phone number", "tel"),
+    ("Website URL", "url"),
+    ("Quantity", "number"),
+    ("First name", "text"),
+])
+def test_input_type_inference(placeholder, expected_type):
+    tree = _node("root", "container", 0, 0, 400, 200, children=[
+        _node("inp", "input", 10, 10, 240, 40, text=placeholder),
+    ])
+    jsx = compile_uir_to_jsx(tree)["src/App.jsx"]
+    assert f'type="{expected_type}"' in jsx
+
+
+# --- anti-stretch rules -----------------------------------------------------
+
+def test_anti_stretch_classes_for_bands_boxes_and_single_child_alignment():
+    tree = {
+        "image_dimensions": {"width": 1280, "height": 800},
+        "root": _node(
+            "root",
+            "container",
+            0, 0, 1280, 800,
+            direction="column",
+            children=[
+                _node("band", "header", 0, 0, 1280, 64, direction="row", children=[
+                    _node("btn", "button", 100, 12, 160, 40, text="Click me"),
+                ]),
+                _node("centered_wrap", "container", 200, 100, 880, 200, align="center", children=[
+                    _node("hero_img", "image", 300, 120, 400, 160, text="Hero",
+                          style_hints={"background": "#334155"}),
+                ]),
+            ],
+        ),
+    }
+    jsx = compile_uir_to_jsx(tree)["src/App.jsx"]
+    assert "w-full min-h-[64px]" in jsx
+    assert "max-w-[880px] mx-auto" in jsx
+    assert 'data-uir-id="btn"' in jsx
+    assert "w-[160px]" in jsx
+    assert "flex flex-col items-center" in jsx
+    assert "w-[400px]" in jsx and "aspect-[400/160]" in jsx and "bg-[#334155]" in jsx
+
+
+# --- TRIZ patches inversion -------------------------------------------------
+
+def test_patches_apply_safely_and_fallback_invalid_icon_to_circle():
+    tree = {
+        "image_dimensions": {"width": 1280, "height": 800},
+        "root": _node(
+            "root",
+            "container",
+            0, 0, 1280, 800,
+            children=[
+                _node("badge_1", "badge", 20, 20, 80, 24, text="New"),
+                _node("icon_1", "icon", 120, 20, 24, 24),
+                _node("icon_2", "icon", 160, 20, 24, 24),
+            ],
+        ),
+    }
+    patches = {
+        "badge_1": {
+            "tag": "span",
+            "extra_classes": "tracking-wide uppercase bad{class}",
+            "aria_label": "New feature badge",
+        },
+        "icon_1": {"icon_name": "DefinitelyNotARealLucideIcon"},
+        "icon_2": {"icon_name": "Home"},
+    }
+    jsx = compile_uir_to_jsx(tree, patches=patches)["src/App.jsx"]
+    assert "tracking-wide uppercase" in jsx
+    assert "bad{class}" not in jsx
+    assert 'aria-label="New feature badge"' in jsx
+    assert 'data-uir-id="badge_1"' in jsx
+    assert 'from "lucide-react";' in jsx
+    assert "<Circle " in jsx
+    assert "<Home " in jsx
+
+
+def test_compile_single_node_jsx_produces_default_exported_component():
+    node = _node("card_x", "card", 0, 0, 280, 160, text="Plan A")
+    code = compile_single_node_jsx(node, component_name="PlanCard")
+    assert "export default function PlanCard()" in code
+    assert 'data-uir-id="card_x"' in code
+    assert "Plan A" in code
+
+
+# --- landing_page fixture + visual_context ----------------------------------
+
+@needs_babel
+def test_landing_page_compiles_and_passes_babel_validation():
+    tree = _landing_uir()
+    visual_context = {
+        "canvas": {"background_hex": "#f8fafc"},
+        "palette": [{"hex": "#f8fafc", "ratio": 0.8}],
+        "nodes": {
+            "header_0": {"text_color": "#0f172a", "font_size_px": 18, "font_weight": "semibold", "text_align": "left"},
+            "card_4": {"text_color": "#1e293b", "font_size_px": 16, "font_weight": "normal", "text_align": "left"},
+        },
+    }
+    files = compile_uir_to_jsx(tree, visual_context=visual_context)
+    outcome = asyncio.run(validate_files(files))
+    assert outcome.status == STATUS_PASSED, outcome.summary()
+    assert "bg-[#f8fafc]" in files["src/App.jsx"]
+    assert "text-[#0f172a]" in files["src/App.jsx"]

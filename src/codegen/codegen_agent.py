@@ -28,14 +28,15 @@ import json
 import os
 import re
 import urllib.request
-from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, Optional, Union
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, Optional, Tuple, Union
 
 from src.codegen.import_gate import allowed_packages
+from src.codegen.llm_client import LLMResponse
 from src.codegen.rag.retrieval import format_few_shot
 
 ChatFn = Callable[[List[Dict[str, str]]], str]
-# Async seam used by the ADK fan-out (ISSUE-034): `await chat(messages) -> str`.
-ChatAsyncFn = Callable[[List[Dict[str, str]]], Awaitable[str]]
+# Async seam used by the ADK fan-out (ISSUE-034): `await chat(messages) -> str | LLMResponse`.
+ChatAsyncFn = Callable[[List[Dict[str, str]]], Awaitable[Union[str, LLMResponse]]]
 
 # Fields that help the model write JSX. Everything else (bounds, parent_id, repeated_pattern, ...)
 # is dropped: it costs tokens, which matters on the 3B laptop profile, and the model cannot use it.
@@ -46,14 +47,14 @@ _KEEP_FIELDS = ("id", "type", "text", "child_text_nodes", "style_hints",
 # Fields kept on a child when a deep subtree is degraded: enough to render a list expression.
 _SHALLOW_FIELDS = ("id", "type", "text", "component", "items")
 
-# Context budget. Dropping fields shrinks a typical subtree ~10x, but Design2Code pages have deep
-# trees, and the fan-out step (ISSUE-034) re-sends parent code with every child.
-MAX_SUBTREE_CHARS = 6000
+# Context budget.
+MAX_SUBTREE_CHARS = 8000
 MAX_PARENT_CODE_CHARS = 2500
 MAX_RAG_EXAMPLES = 3
 MAX_RAG_EXAMPLE_CHARS = 2500
 MAX_TOTAL_RAG_CHARS = 3000
-MAX_PROMPT_CHARS = 9000
+MAX_PROMPT_CHARS = 15000
+MIN_UIR_CHARS = 3500
 
 
 def max_prompt_chars(env: Optional[Mapping[str, str]] = None) -> int:
@@ -89,6 +90,10 @@ SYSTEM_PROMPT = (
     "(Chakra, MUI, Bootstrap, shadcn, react-router...) is NOT installed and breaks the page: build "
     "those pieces from plain HTML + Tailwind. Icons: `lucide-react`; conditional classes: `clsx`.\n"
     "- Copy every `text` value exactly, character for character. Never fix, translate or reword it.\n"
+    "- Anti-stretch layout rule: only full-width bands (`box.is_full_width: true` or `w_pct >= 0.92`) "
+    "may use `w-full` (with an inner `max-w-[content_max_w] mx-auto` wrapper). Non-full-width boxes "
+    "(buttons, cards, images, side-by-side panels) MUST use explicit proportional or pixel widths "
+    "(`w-[{w}px]`, `basis-[{w_pct}%]`, or `grid-cols-{N}`) and must never default to unbounded `w-full`.\n"
     "- Hex colors in style_hints become arbitrary values, e.g. background \"#2563eb\" -> bg-[#2563eb].\n"
     "- A node of type `component_list` renders its `component` once per entry in `items`, using "
     "items.map(...) with each item's `props`.\n"
@@ -105,7 +110,7 @@ SYSTEM_PROMPT = (
 
 OUTPUT_INSTRUCTIONS = (
     "Return ONLY the JSX source of one component file: imports (only from the installed packages "
-    "above, or relative paths to files that exist), the function, "
+    "above; do NOT invent relative `./` imports for separately generated child components), the function, "
     "and `export default`. No markdown code fences, no explanation before or after the code."
 )
 
@@ -121,8 +126,62 @@ _EMPTY = (None, "", [], {})
 
 # --- UIR slimming ------------------------------------------------------------
 
-def slim_uir(node: Dict[str, Any]) -> Dict[str, Any]:
-    """Copy of a UIR (sub)tree with only the fields the model needs and no null / empty values."""
+def _compact_box(node: Mapping[str, Any], geo: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    if geo:
+        return {
+            "x": geo.get("x", 0),
+            "y": geo.get("y", 0),
+            "w": geo.get("w", 0),
+            "h": geo.get("h", 0),
+            "w_pct": geo.get("w_pct", 0.0),
+            "h_pct": geo.get("h_pct", 0.0),
+            "is_full_width": bool(geo.get("is_full_width", False)),
+        }
+    bounds = node.get("bounds")
+    if isinstance(bounds, Mapping) and bounds:
+        return {
+            "x": int(round(float(bounds.get("x") or 0))),
+            "y": int(round(float(bounds.get("y") or 0))),
+            "w": int(round(float(bounds.get("w") or 0))),
+            "h": int(round(float(bounds.get("h") or 0))),
+        }
+    return None
+
+
+def _compact_spacing(geo: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not geo:
+        return None
+    spacing: Dict[str, Any] = {}
+    if geo.get("gap_x_px"):
+        spacing["gap_x_px"] = geo["gap_x_px"]
+    if geo.get("gap_y_px"):
+        spacing["gap_y_px"] = geo["gap_y_px"]
+    pad = geo.get("padding_px")
+    if isinstance(pad, Mapping) and any(int(pad.get(k) or 0) > 0 for k in ("top", "right", "bottom", "left")):
+        spacing["padding_px"] = {k: int(pad.get(k) or 0) for k in ("top", "right", "bottom", "left")}
+    return spacing or None
+
+
+def slim_uir(
+    node: Dict[str, Any],
+    *,
+    geometry: Optional[Mapping[str, Any]] = None,
+    visual_context: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Copy of a UIR (sub)tree with layout-critical fields, compact box/spacing, and style."""
+    nodes_geo = (geometry.get("nodes") if isinstance(geometry, Mapping) and isinstance(geometry.get("nodes"), Mapping)
+                 else (geometry if isinstance(geometry, Mapping) else {}))
+    vnodes = (visual_context.get("nodes") if isinstance(visual_context, Mapping) and isinstance(visual_context.get("nodes"), Mapping)
+              else {})
+
+    nid = str(node.get("id") or "")
+    geo = nodes_geo.get(nid) if isinstance(nodes_geo, Mapping) else None
+    if not isinstance(geo, Mapping):
+        geo = None
+    vnode = vnodes.get(nid) if isinstance(vnodes, Mapping) else None
+    if not isinstance(vnode, Mapping):
+        vnode = None
+
     out: Dict[str, Any] = {}
     for key in _KEEP_FIELDS:
         value = node.get(key)
@@ -131,25 +190,55 @@ def slim_uir(node: Dict[str, Any]) -> Dict[str, Any]:
         if value in _EMPTY:
             continue
         out[key] = value
-    kids = [slim_uir(c) for c in node.get("children") or []]
+
+    box = _compact_box(node, geo)
+    if box is not None:
+        out["box"] = box
+
+    spacing = _compact_spacing(geo)
+    if spacing is not None:
+        out["spacing"] = spacing
+
+    style: Dict[str, Any] = {}
+    if isinstance(out.get("style_hints"), dict):
+        style.update(out["style_hints"])
+    if vnode:
+        for k in ("text_color", "font_size_px", "font_weight", "text_align", "grid_columns"):
+            val = vnode.get(k)
+            if val not in (None, "", "none"):
+                style[k] = val
+    if style:
+        out["style"] = style
+
+    kids = [slim_uir(c, geometry=geometry, visual_context=visual_context) for c in node.get("children") or []]
     if kids:
         out["children"] = kids
     return out
 
 
-def _uir_json(subtree: Dict[str, Any], max_chars: int = MAX_SUBTREE_CHARS) -> str:
+def _uir_json(
+    subtree: Dict[str, Any],
+    max_chars: int = MAX_SUBTREE_CHARS,
+    *,
+    geometry: Optional[Mapping[str, Any]] = None,
+    visual_context: Optional[Mapping[str, Any]] = None,
+) -> str:
     """`slim_uir` serialized, degraded if it still blows the context budget.
 
     Degradation drops whole children from the end (never slices the string, which would hand the
     model invalid JSON) and keeps `component`/`items` on the surviving shallow children, because
     without them the model cannot write the `items.map(...)` expression for a component list.
     """
-    text = json.dumps(slim_uir(subtree), indent=2, ensure_ascii=False)
+    slimmed = slim_uir(subtree, geometry=geometry, visual_context=visual_context)
+    if isinstance(geometry, Mapping) and isinstance(geometry.get("canvas"), Mapping):
+        slimmed = dict(slimmed, canvas=dict(geometry["canvas"]))
+    text = json.dumps(slimmed, indent=2, ensure_ascii=False)
     if len(text) <= max_chars:
         return text
 
-    shallow = {k: v for k, v in slim_uir(subtree).items() if k != "children"}
-    kids = [{k: v for k, v in slim_uir(child).items() if k in _SHALLOW_FIELDS}
+    shallow = {k: v for k, v in slimmed.items() if k != "children"}
+    kids = [{k: v for k, v in slim_uir(child, geometry=geometry, visual_context=visual_context).items()
+             if k in _SHALLOW_FIELDS or k == "box"}
             for child in (subtree.get("children") or [])]
 
     had_grandchildren = any(child.get("children") for child in (subtree.get("children") or []))
@@ -216,7 +305,9 @@ def build_codegen_prompt(subtree: Dict[str, Any], parent_code: Optional[str] = N
                          rag_examples: Iterable[Union[str, Dict[str, Any]]] = (),
                          component: Optional[Dict[str, Any]] = None,
                          children: Optional[Iterable[Dict[str, Any]]] = None,
-                         name: Optional[str] = None) -> List[Dict[str, str]]:
+                         name: Optional[str] = None,
+                         geometry: Optional[Mapping[str, Any]] = None,
+                         visual_context: Optional[Mapping[str, Any]] = None) -> List[Dict[str, str]]:
     """Chat messages for one CodeGenAgent call.
 
     subtree:      the UIR node to implement (a page shell, a section, or a component template).
@@ -294,11 +385,12 @@ def build_codegen_prompt(subtree: Dict[str, Any], parent_code: Optional[str] = N
         return sum(len(p) for p in parts) + uir_wrapper_len + 2 * len(parts)
 
     prompt_budget = max_prompt_chars()
-    if prompt_budget - _fixed_chars(parent_text, examples) < 500 and examples:
+    uir_floor = min(MIN_UIR_CHARS, max(500, prompt_budget // 2))
+    if prompt_budget - _fixed_chars(parent_text, examples) < uir_floor and examples:
         examples = []
-    if prompt_budget - _fixed_chars(parent_text, examples) < 500 and parent_text:
+    if prompt_budget - _fixed_chars(parent_text, examples) < uir_floor and parent_text:
         base_without_parent = _fixed_chars("", examples)
-        parent_budget = prompt_budget - base_without_parent - 500 - len(_parent_section("")) - 2
+        parent_budget = prompt_budget - base_without_parent - uir_floor - len(_parent_section("")) - 2
         parent_text = (_truncate_parent_code(parent_code, max_chars=parent_budget)
                        if parent_code and parent_budget > 0 else "")
 
@@ -306,7 +398,9 @@ def build_codegen_prompt(subtree: Dict[str, Any], parent_code: Optional[str] = N
     remaining_uir = max(500, min(MAX_SUBTREE_CHARS, prompt_budget - fixed_chars))
 
     sections = [task_section,
-                "## UIR\n```json\n" + _uir_json(subtree, max_chars=remaining_uir) + "\n```"]
+                "## UIR\n```json\n"
+                + _uir_json(subtree, max_chars=remaining_uir, geometry=geometry, visual_context=visual_context)
+                + "\n```"]
     if parent_text:
         sections.append(_parent_section(parent_text))
     if children_section:
@@ -374,22 +468,42 @@ def openai_chat(base_url: str, model: str, temperature: float = 0.2, max_tokens:
     return chat
 
 
+def _unwrap_chat_reply(reply: Union[str, LLMResponse]) -> Tuple[str, Optional[str]]:
+    if isinstance(reply, LLMResponse):
+        return reply.text, reply.finish_reason
+    return str(reply), getattr(reply, "finish_reason", None)
+
+
 async def generate_jsx_async(subtree: Dict[str, Any], chat: "ChatAsyncFn",
                              parent_code: Optional[str] = None,
                              rag_examples: Iterable[Union[str, Dict[str, Any]]] = (),
                              component: Optional[Dict[str, Any]] = None,
                              children: Optional[Iterable[Dict[str, Any]]] = None,
-                             name: Optional[str] = None) -> str:
+                             name: Optional[str] = None,
+                             geometry: Optional[Mapping[str, Any]] = None,
+                             visual_context: Optional[Mapping[str, Any]] = None) -> str:
     """Async twin of `generate_jsx` for the ADK fan-out path (ISSUE-034).
 
-    `chat` is any ``async (messages) -> str`` — in the pipeline that is
-    ``chat_for(router, role)`` from ``src.codegen.llm_client``, which unwraps the LLMResponse to
-    text. Passing ``router.complete`` itself would hand an object to `clean_model_output` and
-    produce garbage JSX. Kept async on purpose: a sync bridge would call `asyncio.run` per node and
-    break a router holding one open HTTP client.
+    `chat` is any ``async (messages) -> str | LLMResponse``. When an `LLMResponse` reports
+    ``finish_reason == "length"``, one bounded continuation call is made and merged.
     """
-    messages = build_codegen_prompt(subtree, parent_code, rag_examples, component, children, name)
-    return clean_model_output(await chat(messages))
+    messages = build_codegen_prompt(
+        subtree, parent_code, rag_examples, component, children, name,
+        geometry=geometry, visual_context=visual_context,
+    )
+    text, finish_reason = _unwrap_chat_reply(await chat(messages))
+    if finish_reason == "length":
+        cont_messages = list(messages) + [
+            {"role": "assistant", "content": text},
+            {"role": "user", "content": (
+                "Your previous output was truncated mid-file. Continue EXACTLY from where you left "
+                "off and finish the component file (including closing tags and `export default`). "
+                "Do not repeat what you already emitted. Return plain JSX text only."
+            )},
+        ]
+        cont_text, _ = _unwrap_chat_reply(await chat(cont_messages))
+        text = text + cont_text
+    return clean_model_output(text)
 
 
 # --- entry point -------------------------------------------------------------

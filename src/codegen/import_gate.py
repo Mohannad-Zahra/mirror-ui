@@ -37,6 +37,8 @@ IMPORT_CODES = frozenset({REASON_UNRESOLVED_IMPORT, REASON_UNRESOLVED_LOCAL, REA
 
 # Resolved by Vite/React itself, never listed in a project's own dependencies beyond react-dom.
 _ALWAYS_OK = frozenset({"react", "react-dom"})
+# Build-time packages that must never be imported from generated browser JSX.
+RUNTIME_IMPORT_DENYLIST = frozenset({"vite", "tailwindcss", "@tailwindcss/vite", "@vitejs/plugin-react"})
 _CODE_EXTENSIONS = (".jsx", ".js", ".tsx", ".ts")
 _RESOLVE_SUFFIXES = ("", ".jsx", ".js", ".tsx", ".ts", ".json", "/index.jsx", "/index.js", "/index.tsx")
 
@@ -94,9 +96,8 @@ def _declared(template_dir: str) -> Dict[str, str]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    deps = dict(data.get("dependencies") or {})
-    deps.update(data.get("devDependencies") or {})
-    return deps
+    raw_deps = dict(data.get("dependencies") or {})
+    return {pkg: ver for pkg, ver in raw_deps.items() if pkg not in RUNTIME_IMPORT_DENYLIST}
 
 
 def declared_packages(template_dir: Optional[Path] = None) -> Dict[str, str]:

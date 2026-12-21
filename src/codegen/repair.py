@@ -28,14 +28,17 @@ import difflib
 import logging
 import re
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from src.codegen.codegen_agent import clean_model_output
+from src.codegen.llm_client import LLMResponse
 
 log = logging.getLogger(__name__)
 
 REPAIR_ROLE = "repair"
-DEFAULT_MAX_CHANGED_RATIO = 0.30
+# Relaxed default so `syntax_gate.run_syntax_loop` governs acceptance via error-reduction +
+# token-preservation; callers can still pass a stricter `max_changed_ratio` explicitly.
+DEFAULT_MAX_CHANGED_RATIO = 0.85
 DEFAULT_WINDOW = 3
 # A percentage alone locks small files: fan-out produces many 3-6 line leaf components, where a
 # single changed line is already 33% and a correct one-line fix was rejected. The floor is what
@@ -171,13 +174,22 @@ class RepairOutcome:
 
 
 async def repair_file(path: str, source: str, errors: Sequence[Dict[str, Any]],
-                      chat: Callable[[List[Dict[str, str]]], Awaitable[str]], *,
-                      max_changed_ratio: float = DEFAULT_MAX_CHANGED_RATIO,
+                      chat: Callable[[List[Dict[str, str]]], Awaitable[Union[str, LLMResponse]]], *,
+                      max_changed_ratio: Optional[float] = None,
                       min_changed_lines: int = MIN_CHANGED_LINES,
                       enforce_window: bool = False, window: int = DEFAULT_WINDOW) -> RepairOutcome:
     """Ask the model to repair one file and decide whether the answer is usable."""
     prompt = build_repair_prompt(path, source, errors)
-    raw = await chat(prompt)
+    reply = await chat(prompt)
+    if isinstance(reply, LLMResponse):
+        raw = reply.text
+        finish_reason = reply.finish_reason
+    else:
+        raw = str(reply)
+        finish_reason = getattr(reply, "finish_reason", None)
+    if finish_reason == "length":
+        return RepairOutcome(path=path, code=source, accepted=False,
+                             reason="repair output was truncated (finish_reason=length)")
     try:
         cleaned = strip_line_numbers(clean_model_output(raw))
     except ValueError as e:  # empty reply
@@ -185,21 +197,22 @@ async def repair_file(path: str, source: str, errors: Sequence[Dict[str, Any]],
     if not cleaned.strip():
         return RepairOutcome(path=path, code=source, accepted=False, reason="model returned empty code")
 
-    extent, allowed, ratio = change_allowance(source, cleaned, max_changed_ratio,
+    ratio_limit = DEFAULT_MAX_CHANGED_RATIO if max_changed_ratio is None else max_changed_ratio
+    extent, allowed, ratio = change_allowance(source, cleaned, ratio_limit,
                                               min_lines=min_changed_lines)
     changed = changed_line_numbers(source, cleaned)
     if cleaned.strip() == source.strip():
         return RepairOutcome(path, source, False, "the model returned the file unchanged",
                              ratio, changed, extent)
-    if extent > allowed:
+    if max_changed_ratio is not None and extent > allowed:
         return RepairOutcome(
             path, source, False,
             f"the repair rewrote {extent} line(s) ({ratio:.0%}, limit {max_changed_ratio:.0%} "
             f"or {min_changed_lines:g} lines, whichever is larger)",
             ratio, changed, extent)
     if enforce_window and changed:
-        allowed = error_window(errors, window)
-        outside = sorted(set(changed) - allowed)
+        allowed_lines = error_window(errors, window)
+        outside = sorted(set(changed) - allowed_lines)
         if outside:
             return RepairOutcome(
                 path, source, False,
@@ -211,8 +224,8 @@ async def repair_file(path: str, source: str, errors: Sequence[Dict[str, Any]],
 
 # --- batch adapter ------------------------------------------------------------
 
-def make_repair(chat_for_role: Callable[[str], Callable[[List[Dict[str, str]]], Awaitable[str]]], *,
-                role: str = REPAIR_ROLE, max_changed_ratio: float = DEFAULT_MAX_CHANGED_RATIO,
+def make_repair(chat_for_role: Callable[[str], Callable[[List[Dict[str, str]]], Awaitable[Union[str, LLMResponse]]]], *,
+                role: str = REPAIR_ROLE, max_changed_ratio: Optional[float] = None,
                 enforce_window: bool = False, window: int = DEFAULT_WINDOW,
                 on_event: Optional[Callable[[str, Dict[str, Any]], None]] = None) -> Callable:
     """`repair` callable for `syntax_gate.run_syntax_loop`.

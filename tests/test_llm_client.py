@@ -30,11 +30,11 @@ class _ScriptedServer:
 def test_per_role_max_tokens_differentiated():
     expected = {
         "component_naming": 512,
-        "codegen_shell": 2048,
-        "codegen_leaf": 1536,
-        "repair": 1536,
+        "codegen_shell": 3072,
+        "codegen_leaf": 2048,
+        "repair": 3072,
         "correction_planner": 768,
-        "targeted_correction": 1536,
+        "targeted_correction": 3072,
     }
     for profile_name in ("laptop", "benchmark"):
         profile = get_profile(profile_name, env={})
@@ -73,13 +73,13 @@ def test_http_400_context_limit_retries_once_even_with_zero_retries():
         'However, your request has 4500 tokens (2000 in the messages, 2500 in the completion)."}}'
     ).encode("utf-8")
     server = _ScriptedServer([(400, err_body), (200, _completion_bytes("<button>OK</button>"))])
-    router = LLMRouter(get_profile("laptop", env={}), transport=server, retries=0, backoff_s=0.0)
+    router = LLMRouter(get_profile("laptop", env={"GEMINI_API_KEY": "test-key"}), transport=server, retries=0, backoff_s=0.0)
 
     resp = asyncio.run(router.complete("codegen_shell", [{"role": "user", "content": "hi"}]))
 
     assert resp.text == "<button>OK</button>"
     assert len(server.payloads) == 2
-    assert server.payloads[0]["max_tokens"] == 2048
+    assert server.payloads[0]["max_tokens"] == 3072
     assert server.payloads[1]["max_tokens"] == 4096 - 2000 - 64
 
 
@@ -89,7 +89,7 @@ def test_http_400_context_limit_does_not_retry_twice():
         b"However, your request has 4500 tokens (2000 in the messages, 2500 in the completion)."
     )
     server = _ScriptedServer([(400, err_body), (400, err_body)])
-    router = LLMRouter(get_profile("laptop", env={}), transport=server, retries=2, backoff_s=0.0)
+    router = LLMRouter(get_profile("laptop", env={"GEMINI_API_KEY": "test-key"}), transport=server, retries=2, backoff_s=0.0)
 
     with pytest.raises(LLMResponseError):
         asyncio.run(router.complete("codegen_leaf", [{"role": "user", "content": "hi"}]))
@@ -103,7 +103,7 @@ def test_http_400_context_limit_skips_retry_when_headroom_below_256():
         b"However, your request has 4200 tokens (3900 in the messages, 300 in the completion)."
     )
     server = _ScriptedServer([(400, err_body)])
-    router = LLMRouter(get_profile("laptop", env={}), transport=server, retries=2, backoff_s=0.0)
+    router = LLMRouter(get_profile("laptop", env={"GEMINI_API_KEY": "test-key"}), transport=server, retries=2, backoff_s=0.0)
 
     with pytest.raises(LLMResponseError):
         asyncio.run(router.complete("codegen_leaf", [{"role": "user", "content": "hi"}]))

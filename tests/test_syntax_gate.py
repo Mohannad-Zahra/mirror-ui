@@ -499,3 +499,107 @@ def test_the_tool_itself_refuses_an_empty_batch():
                           capture_output=True, text=True)
     assert proc.returncode == 2
     assert "empty" in proc.stderr
+
+
+# --- deterministic import fixers & preservation acceptance ------------------
+
+def test_fix_local_imports_resolves_basename_and_stubs_missing():
+    from src.codegen.syntax_gate import fix_local_imports
+
+    files = {
+        "src/components/Page.jsx": (
+            'import Header from "./components/Header";\n'
+            'import Ghost from "./DoesNotExist";\n'
+            "export default function Page() { return <div><Header /><Ghost /></div>; }\n"
+        ),
+        "src/components/Header.jsx": "export default function Header() { return <header />; }\n",
+    }
+    fixed, count = fix_local_imports(files)
+    assert count == 2
+    assert 'import Header from "./Header";' in fixed["src/components/Page.jsx"]
+    assert "const Ghost = () => null;" in fixed["src/components/Page.jsx"]
+
+
+def test_fix_alias_imports_rewrites_at_slash_to_relative():
+    from src.codegen.syntax_gate import fix_alias_imports
+
+    files = {
+        "src/components/Page.jsx": (
+            'import Card from "@/components/Card";\n'
+            "export default function Page() { return <Card />; }\n"
+        ),
+        "src/components/Card.jsx": "export default function Card() { return <div />; }\n",
+    }
+    fixed, count = fix_alias_imports(files)
+    assert count == 1
+    assert 'import Card from "./Card";' in fixed["src/components/Page.jsx"]
+
+
+def test_fix_lucide_exports_strips_icon_suffix_fixes_typo_and_falls_back(monkeypatch):
+    from src.codegen import syntax_gate as sg
+
+    monkeypatch.setattr(sg, "_lucide_exports", lambda _dir: frozenset({"Home", "Search", "Circle"}))
+    files = {
+        "src/App.jsx": (
+            'import { HomeIcon, Searhc, TotallyFakeZzz } from "lucide-react";\n'
+            "export default function App() { return <div><HomeIcon /><Searhc /><TotallyFakeZzz /></div>; }\n"
+        )
+    }
+    fixed, count = sg.fix_lucide_exports(files)
+    assert count == 1
+    src = fixed["src/App.jsx"]
+    assert "Home as HomeIcon" in src
+    assert "Search as Searhc" in src
+    assert "Circle as TotallyFakeZzz" in src
+
+
+def test_run_syntax_loop_rejects_hollowed_out_repair():
+    broken = (
+        "export default function Big() {\n"
+        '  return (\n'
+        '    <div className="p-4 flex flex-col gap-2">\n'
+        '      <h1>Welcome Home</h1>\n'
+        '      <p>Detailed subtitle copy that must stay intact\n'
+        '    </div>\n'
+        "  );\n"
+        "}\n"
+    )
+    hollow = "export default function Big() { return null; }\n"
+
+    async def repair(payload):
+        return {p: hollow for p in payload}
+
+    validator = FakeValidator(errors_for=lambda path, src: [] if src == hollow else [err("MissingClosingTagElement")])
+    outcome = run(run_syntax_loop({"src/Big.jsx": broken}, repair, validator=validator, max_iterations=1))
+    assert outcome.status == STATUS_SYNTAX_FAILED
+    assert outcome.files["src/Big.jsx"] == broken
+
+
+def test_run_syntax_loop_accepts_repair_that_reduces_errors_and_preserves_tokens():
+    broken = (
+        "export default function Card() {\n"
+        '  return (\n'
+        '    <div className="p-4">\n'
+        "      <p>Keep me\n"
+        "      <span>Also me\n"
+        "    </div>\n"
+        "  );\n"
+        "}\n"
+    )
+    partially_fixed = broken.replace("<span>Also me", "<span>Also me</span>")
+
+    async def repair(payload):
+        return {p: partially_fixed for p in payload}
+
+    def err_fn(path, src):
+        errs = []
+        if "<p>Keep me</p>" not in src:
+            errs.append(err("MissingClosingTagElement", 4, 7))
+        if "<span>Also me</span>" not in src:
+            errs.append(err("MissingClosingTagElement", 5, 7))
+        return errs
+
+    outcome = run(run_syntax_loop({"src/Card.jsx": broken}, repair,
+                                  validator=FakeValidator(errors_for=err_fn), max_iterations=1))
+    assert outcome.files["src/Card.jsx"] == partially_fixed
+    assert len(outcome.reports["src/Card.jsx"].errors) == 1

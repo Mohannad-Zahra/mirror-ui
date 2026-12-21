@@ -128,6 +128,25 @@ def _parse_context_limit_error(body_text: str) -> Optional[Tuple[int, int]]:
     return None
 
 
+_CODEGEN_ROLES = frozenset({"codegen_shell", "codegen_leaf", "repair", "targeted_correction"})
+_MIN_CODEGEN_MAX_TOKENS = 768
+
+
+def _trim_last_user_message(messages: list, drop_chars: int) -> bool:
+    """Trim the last user message by roughly `drop_chars` while keeping it non-empty."""
+    for idx in range(len(messages) - 1, -1, -1):
+        if messages[idx].get("role") == "user":
+            content = str(messages[idx].get("content") or "")
+            if len(content) <= 256:
+                return False
+            new_len = max(256, len(content) - max(256, drop_chars))
+            if new_len >= len(content):
+                return False
+            messages[idx] = {**messages[idx], "content": content[:new_len].rstrip() + "\n// ... prompt trimmed"}
+            return True
+    return False
+
+
 class LLMRouter:
     """Routes `role -> ModelRoute` and runs chat completions against it."""
 
@@ -220,8 +239,23 @@ class LLMRouter:
                     parsed = _parse_context_limit_error(full_text)
                     if parsed is not None:
                         max_context, prompt_tokens = parsed
-                        if max_context - prompt_tokens >= 256:
-                            safe_max_tokens = max(256, max_context - prompt_tokens - 64)
+                        headroom = max_context - prompt_tokens - 64
+                        if role in _CODEGEN_ROLES:
+                            if headroom >= _MIN_CODEGEN_MAX_TOKENS:
+                                payload["max_tokens"] = max(_MIN_CODEGEN_MAX_TOKENS, min(payload["max_tokens"], headroom))
+                                body = json.dumps(payload).encode("utf-8")
+                                context_retried = True
+                                continue
+                            # Do not shrink max_tokens below 768 for codegen/repair roles;
+                            # trim the last user message instead to recover headroom.
+                            needed_tokens = _MIN_CODEGEN_MAX_TOKENS - max(0, headroom)
+                            if _trim_last_user_message(payload["messages"], needed_tokens * 4):
+                                payload["max_tokens"] = max(_MIN_CODEGEN_MAX_TOKENS, min(payload["max_tokens"], max_context - 64))
+                                body = json.dumps(payload).encode("utf-8")
+                                context_retried = True
+                                continue
+                        elif max_context - prompt_tokens >= 256:
+                            safe_max_tokens = max(256, headroom)
                             payload["max_tokens"] = safe_max_tokens
                             body = json.dumps(payload).encode("utf-8")
                             context_retried = True
@@ -275,6 +309,14 @@ def chat_for(router: "LLMRouter", role: str, **complete_kwargs) -> Callable:
     async def chat(messages: Sequence[Mapping[str, str]]) -> str:
         reply = await router.complete(role, messages, **complete_kwargs)
         return reply.text
+
+    return chat
+
+
+def chat_response_for(router: "LLMRouter", role: str, **complete_kwargs) -> Callable:
+    """Async chat callable returning the full :class:`LLMResponse` (`text`, `finish_reason`, `usage`)."""
+    async def chat(messages: Sequence[Mapping[str, str]]) -> LLMResponse:
+        return await router.complete(role, messages, **complete_kwargs)
 
     return chat
 

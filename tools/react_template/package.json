@@ -5,13 +5,15 @@
   "description": "The project generated code is rendered inside. Imported by tools/vite_render.mjs, never published.",
   "type": "module",
   "dependencies": {
-    "@tailwindcss/vite": "^4.3.5",
-    "@vitejs/plugin-react": "^4.7.0",
     "clsx": "^2.1.1",
     "framer-motion": "^11.18.2",
     "lucide-react": "^0.469.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/plugin-react": "^4.7.0",
     "tailwindcss": "^4.3.5",
     "vite": "^5.4.21"
   }

@@ -147,11 +147,11 @@ def _routes(base_url: str, heavy: str, light: str, structured: tuple = STRUCTURE
     }
     max_tokens_by_role = {
         "component_naming": 512,
-        "codegen_shell": 2048,
-        "codegen_leaf": 1536,
-        "repair": 1536,
+        "codegen_shell": 3072,
+        "codegen_leaf": 2048,
+        "repair": 3072,
         "correction_planner": 768,
-        "targeted_correction": 1536,
+        "targeted_correction": 3072,
     }
     return MappingProxyType({
         role: ModelRoute(role=role, model=model, base_url=base_url, api_key=api_key,

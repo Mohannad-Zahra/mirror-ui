@@ -133,3 +133,14 @@ def test_bundle_zip_refuses_unresolved_lucide_export(tmp_path):
     uir.write_text("{}", encoding="utf-8")
     with pytest.raises(RuntimeError, match="LucideLogo"):
         _build_bundle_zip(tmp_path / "out.zip", uir, codegen)
+
+
+def test_dev_dependencies_and_denylist_are_excluded():
+    declared = ig.declared_packages()
+    allowed = ig.allowed_packages()
+    for pkg in ig.RUNTIME_IMPORT_DENYLIST:
+        assert pkg not in declared
+        assert pkg not in allowed
+    src = 'import { defineConfig } from "vite";\nexport default () => null;\n'
+    errors = ig.check_imports("src/App.jsx", src, {"src/App.jsx": src})
+    assert [e["code"] for e in errors] == [ig.REASON_UNRESOLVED_IMPORT]
