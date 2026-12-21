@@ -30,7 +30,12 @@ from configs.config import (
     UI_TYPE_VOCABULARY
 )
 from src.vision.geometry import iou
-from src.vision.remote_vlm import RemoteQwen2VLInference
+from src.vision.remote_vlm import (
+    RemoteFastAPIVLMClient,
+    RemoteQwen2VLInference,
+    resolve_remote_api_key,
+    resolve_remote_vlm_url,
+)
 
 
 def build_system_prompt(image_width: int, image_height: int) -> str:
@@ -528,26 +533,47 @@ class ScreenVLMInference:
         device: Optional[str] = None,
         use_remote: Optional[bool] = None,
     ):
-        if use_remote:
-            raise ValueError(
-                "ScreenVLMInference runs locally and does not support RemoteQwen2VLInference; "
-                "use Qwen2VLInference(use_remote=True) for remote Gradio inference."
-            )
         self.model_name = model_name
         # ScreenVLM is ~0.3B params (~0.7GB in FP16/BF16), so 4-bit quantization is unnecessary
         self.use_4bit = use_4bit
-        self.use_remote = False
         self.model = None
         self.processor = None
+        self.remote_engine: Optional[RemoteFastAPIVLMClient] = None
+        self.remote_url: Optional[str] = None
 
-        if device:
-            self.device = device
+        if use_remote:
+            remote_url = resolve_remote_vlm_url()
+            if not remote_url:
+                raise ValueError(
+                    "ScreenVLMInference(use_remote=True) requires STAGE2A_REMOTE_URL or "
+                    "MIRROR_UI_REMOTE_URL to be set; use Qwen2VLInference(use_remote=True) "
+                    "for remote Gradio inference."
+                )
+            self.use_remote = True
+            self.remote_url = remote_url
+            self.device = device or "remote"
         else:
-            import torch
-            self.device = "cuda" if torch.cuda.is_available() else "cpu"
+            self.use_remote = False
+            if device:
+                self.device = device
+            else:
+                import torch
+                self.device = "cuda" if torch.cuda.is_available() else "cpu"
 
     def load_model(self):
         """Loads the ScreenVLM model and processor into memory (idempotent)."""
+        if self.use_remote:
+            if self.remote_engine is None:
+                self.remote_engine = RemoteFastAPIVLMClient(
+                    base_url=self.remote_url or "",
+                    api_key=resolve_remote_api_key(),
+                    engine="screenvlm",
+                    max_new_tokens=SCREENVLM_MAX_NEW_TOKENS,
+                    no_repeat_ngram_size=SCREENVLM_NO_REPEAT_NGRAM_SIZE,
+                )
+                print(f"[Stage 2A] Remote ScreenVLM inference via FastAPI: '{self.remote_engine.base_url}'")
+            return
+
         if self.model is not None:
             return
 
@@ -572,6 +598,10 @@ class ScreenVLMInference:
 
     def generate_response(self, pil_image: Image.Image, prompt_text: str = SCREENVLM_PROMPT) -> str:
         """Runs forward inference through ScreenVLM and returns raw ScreenTag text."""
+        if self.use_remote:
+            if self.remote_engine is None:
+                self.load_model()
+            return self.remote_engine.generate_response(pil_image, prompt_text)
 
         messages = [
             {
@@ -616,7 +646,9 @@ def _is_screentag_engine(vlm_engine: Any) -> bool:
 
 
 def create_default_vlm_engine() -> Any:
-    """Instantiate the default Stage 2A VLM engine based on config."""
+    """Instantiate the default Stage 2A VLM engine based on env and config."""
+    if resolve_remote_vlm_url():
+        return ScreenVLMInference(use_remote=True)
     if STAGE2A_REMOTE_ENABLED:
         return Qwen2VLInference(use_remote=True)
     if "screenvlm" in DEFAULT_MODEL_NAME.lower():

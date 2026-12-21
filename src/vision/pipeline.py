@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from configs.config import DEFAULT_MODEL_NAME, PDF_DPI, STAGE2A_REMOTE_ENABLED
 from src.vision.stage1_preprocessing import load_pdf_as_image, preprocess_image
+from src.vision.remote_vlm import resolve_remote_vlm_url
 from src.vision.stage2a_vlm import infer_elements, Qwen2VLInference, ScreenVLMInference
 from src.vision.stage2a_cv_refine import refine_stage2a_result
 from src.vision.stage2b_ocr import extract_text_regions
@@ -158,7 +159,9 @@ def run_pipeline(
 
     print(f"\n=== [Stage 2A] VLM element inference ({model_name}) + [Stage 2B] OCR, in parallel ===")
     if vlm_engine is None:
-        if STAGE2A_REMOTE_ENABLED:
+        if resolve_remote_vlm_url():
+            vlm_engine = ScreenVLMInference(use_remote=True)
+        elif STAGE2A_REMOTE_ENABLED:
             vlm_engine = Qwen2VLInference(use_remote=True)
         elif "screenvlm" in model_name.lower():
             if stage1_res.input_type in ("wireframe", "sketch"):

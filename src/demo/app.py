@@ -385,9 +385,20 @@ def _collect_generated_files(codegen_dir: Path) -> Dict[str, str]:
 
 
 def _maybe_build_deep_metrics(mock_llm: bool, device: Optional[str] = None) -> Optional[Any]:
-    """Build TorchDeepMetrics when not mocking and open_clip is installed."""
+    """Build RemoteDeepMetrics when MIRROR_UI_REMOTE_URL is set, else TorchDeepMetrics."""
     if mock_llm:
         return None
+    remote_url = os.environ.get("MIRROR_UI_REMOTE_URL", "").strip()
+    force_local = os.environ.get("MIRROR_UI_FORCE_LOCAL_METRICS", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    if remote_url and not force_local:
+        from src.codegen.visual_metrics import RemoteDeepMetrics
+        from src.vision.remote_vlm import resolve_remote_api_key
+
+        return RemoteDeepMetrics(base_url=remote_url, api_key=resolve_remote_api_key())
     try:
         import open_clip  # noqa: F401
         from src.codegen.visual_metrics import TorchDeepMetrics

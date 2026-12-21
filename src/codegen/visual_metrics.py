@@ -26,8 +26,14 @@ Metrics come in two families, and they are not treated the same:
 Nothing here decides *how* to fix anything: that is ISSUE-042.
 """
 
+import io
+import json
 import logging
 import math
+import socket
+import urllib.error
+import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Mapping, Optional, Protocol, Sequence, Tuple
 
@@ -477,6 +483,122 @@ class TorchDeepMetrics:
         with torch.no_grad():
             dist = model(img_a, img_b)
         return float(np.clip(1.0 - float(dist.item()), 0.0, 1.0))
+
+
+class RemoteDeepMetrics:
+    """Lean stdlib HTTP client implementing ``DeepMetrics`` against ``/v1/metrics/deep``."""
+
+    def __init__(
+        self,
+        base_url: str,
+        api_key: Optional[str] = None,
+        timeout_s: float = 60.0,
+    ) -> None:
+        resolved_url = (base_url or "").strip().rstrip("/")
+        if not resolved_url:
+            raise ValueError("RemoteDeepMetrics requires a non-empty base_url.")
+        self.base_url = resolved_url
+        self.api_key = (api_key or "").strip() or None
+        self.timeout_s = float(timeout_s)
+        self._last_pair_key: Optional[Tuple[bytes, bytes]] = None
+        self._last_pair_scores: Optional[Dict[str, float]] = None
+
+    @staticmethod
+    def _encode_png(image: np.ndarray) -> bytes:
+        pil_img = TorchDeepMetrics._to_pil(image)
+        buf = io.BytesIO()
+        pil_img.save(buf, format="PNG")
+        return buf.getvalue()
+
+    def _fetch_scores(self, reference: np.ndarray, candidate: np.ndarray) -> Dict[str, float]:
+        ref_bytes = self._encode_png(reference)
+        cand_bytes = self._encode_png(candidate)
+        cache_key = (ref_bytes, cand_bytes)
+        if self._last_pair_key == cache_key and self._last_pair_scores is not None:
+            return self._last_pair_scores
+
+        boundary = f"----MirrorUIMetrics{uuid.uuid4().hex}"
+        chunks = [
+            f"--{boundary}\r\n".encode("utf-8"),
+            b'Content-Disposition: form-data; name="reference"; filename="reference.png"\r\n',
+            b"Content-Type: image/png\r\n\r\n",
+            ref_bytes,
+            b"\r\n",
+            f"--{boundary}\r\n".encode("utf-8"),
+            b'Content-Disposition: form-data; name="candidate"; filename="candidate.png"\r\n',
+            b"Content-Type: image/png\r\n\r\n",
+            cand_bytes,
+            b"\r\n",
+            f"--{boundary}--\r\n".encode("utf-8"),
+        ]
+        body = b"".join(chunks)
+        url = f"{self.base_url}/v1/metrics/deep"
+        headers = {
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+            "Accept": "application/json",
+        }
+        if self.api_key:
+            headers["X-API-Key"] = self.api_key
+
+        req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_s) as resp:
+                raw_body = resp.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                detail = exc.read().decode("utf-8", errors="replace").strip()
+            except Exception:
+                detail = ""
+            if exc.code == 401:
+                raise RuntimeError(
+                    f"Remote deep metrics authentication failed (HTTP 401) at {url}: "
+                    f"check API key configuration. {detail}".strip()
+                ) from exc
+            raise RuntimeError(
+                f"Remote deep metrics server error (HTTP {exc.code}) at {url}: "
+                f"{detail or exc.reason}"
+            ) from exc
+        except (TimeoutError, socket.timeout) as exc:
+            raise RuntimeError(
+                f"Remote deep metrics request timed out after {self.timeout_s}s at {url}"
+            ) from exc
+        except urllib.error.URLError as exc:
+            if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+                raise RuntimeError(
+                    f"Remote deep metrics request timed out after {self.timeout_s}s at {url}"
+                ) from exc
+            raise RuntimeError(
+                f"Remote deep metrics request failed at {url}: {exc.reason}"
+            ) from exc
+
+        try:
+            payload = json.loads(raw_body)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(
+                f"Remote deep metrics server returned invalid JSON from {url}: {exc}"
+            ) from exc
+
+        if not isinstance(payload, dict):
+            raise RuntimeError(
+                f"Unexpected response from remote deep metrics at {url}: expected JSON object."
+            )
+        scores = {
+            "lpips": float(payload["lpips"]),
+            "clip": float(payload["clip"]),
+        }
+        self._last_pair_key = cache_key
+        self._last_pair_scores = scores
+        return scores
+
+    def lpips(self, reference: np.ndarray, candidate: np.ndarray) -> float:
+        return self._fetch_scores(reference, candidate)["lpips"]
+
+    def clip(self, reference: np.ndarray, candidate: np.ndarray) -> float:
+        return self._fetch_scores(reference, candidate)["clip"]
+
+    def dreamsim(self, reference: np.ndarray, candidate: np.ndarray) -> float:
+        raise NotImplementedError("DreamSim is not served by /v1/metrics/deep.")
 
 
 def build_deep_metrics(device: Optional[str] = None) -> TorchDeepMetrics:
