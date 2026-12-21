@@ -16,9 +16,12 @@ DEFAULT_MODEL_NAME = "docling-project/ScreenVLM"
 SCREENVLM_MODEL_NAME = "docling-project/ScreenVLM"
 SCREENVLM_NORM_SIZE = 500
 SCREENVLM_MAX_NEW_TOKENS = 3072
-SCREENVLM_NO_REPEAT_NGRAM_SIZE = 6
+SCREENVLM_NO_REPEAT_NGRAM_SIZE = 0
 SCREENVLM_NMS_IOU_THRESHOLD = 0.85
 SCREENVLM_PROMPT = "Generate the screen representation for this UI:"
+
+# Stage 2A-CV deterministic refinement enabled by default for screenshot modality
+CV_REFINE_ENABLED = True
 
 # Qwen2-VL fallback / sketch-capable model identifiers
 QWEN_MODEL_NAME = "Qwen/Qwen2-VL-7B-Instruct"

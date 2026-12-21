@@ -16,7 +16,14 @@ from configs.config import (
     IOU_ORPHAN_THRESHOLD,
     TEXT_SAME_LINE_Y_TOLERANCE_PX,
 )
-from src.common.types import EnrichedUIElement, Stage2AResult, StyleHints, TextRegion, UIElement
+from src.common.types import (
+    BoundingBox,
+    EnrichedUIElement,
+    Stage2AResult,
+    StyleHints,
+    TextRegion,
+    UIElement,
+)
 from src.vision.geometry import area, center, overlap_ratio
 
 log = logging.getLogger(__name__)
@@ -100,6 +107,24 @@ def _deduplicate_ids(elements: Sequence[UIElement]) -> List[str]:
     return unique_ids
 
 
+def _merge_phrase_group(group: Sequence[TextRegion]) -> TextRegion:
+    """Merge a consecutive horizontal phrase group into one TextRegion."""
+    if len(group) == 1:
+        return group[0]
+    ordered = sorted(group, key=lambda r: (r.bounds.x, r.bounds.y))
+    x0 = min(r.bounds.x for r in ordered)
+    y0 = min(r.bounds.y for r in ordered)
+    x1 = max(r.bounds.x + r.bounds.w for r in ordered)
+    y1 = max(r.bounds.y + r.bounds.h for r in ordered)
+    confs = [r.confidence for r in ordered if r.confidence is not None]
+    conf = min(confs) if confs else None
+    return TextRegion(
+        text=" ".join(r.text for r in ordered),
+        bounds=BoundingBox(x=x0, y=y0, w=x1 - x0, h=y1 - y0),
+        confidence=conf,
+    )
+
+
 def fuse_elements(
     elements: Sequence[UIElement],
     regions: Sequence[TextRegion],
@@ -135,7 +160,20 @@ def fuse_elements(
             y_centers = [center(r.bounds)[1] for r in matched]
             if (max(y_centers) - min(y_centers)) <= same_line_y_tol:
                 ordered = sorted(matched, key=lambda r: (r.bounds.x, r.bounds.y))
-                text_val = " ".join(r.text for r in ordered)
+                mean_char_h = sum(r.bounds.h for r in ordered) / float(len(ordered))
+                gap_limit = 1.5 * mean_char_h if mean_char_h > 0 else float("inf")
+                groups: List[List[TextRegion]] = [[ordered[0]]]
+                for curr in ordered[1:]:
+                    prev = groups[-1][-1]
+                    gap = curr.bounds.x - (prev.bounds.x + prev.bounds.w)
+                    if gap < gap_limit:
+                        groups[-1].append(curr)
+                    else:
+                        groups.append([curr])
+                if len(groups) == 1:
+                    text_val = " ".join(r.text for r in ordered)
+                else:
+                    child_nodes = [_merge_phrase_group(g) for g in groups]
             else:
                 child_nodes = sorted(matched, key=lambda r: (r.bounds.y, r.bounds.x))
 

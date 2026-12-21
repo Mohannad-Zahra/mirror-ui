@@ -6,7 +6,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
-from src.common.types import BoundingBox
+from src.common.types import BoundingBox, StyleHints, UIElement
 from src.evaluation.stage2a_iou import match_predictions_to_gt
 from src.vision.geometry import iou
 from src.vision.stage2a_cv_refine import refine_elements
@@ -79,3 +79,52 @@ def test_refine_landing_page_cv_only_matches_all_gt():
         if iou(best.bounds, g_box) >= 0.50 and best.type == gt_type:
             type_hits += 1
     assert type_hits == len(gt)
+
+
+def test_refine_backfills_missing_bg_and_preserves_existing():
+    rgb = np.full((300, 500, 3), (245, 247, 250), dtype=np.uint8)
+    # Card 1: solid blue rectangle with no VLM background
+    rgb[40:140, 40:200] = (37, 99, 235)
+    # Card 2: solid green rectangle with pre-populated VLM background
+    rgb[40:140, 260:420] = (22, 163, 74)
+
+    e1 = UIElement(
+        id="vlm_1",
+        type="container",
+        bounds=BoundingBox(42, 42, 156, 96),
+        style_hints=StyleHints(background=None),
+    )
+    e2 = UIElement(
+        id="vlm_2",
+        type="container",
+        bounds=BoundingBox(262, 42, 156, 96),
+        style_hints=StyleHints(background="#112233"),
+    )
+
+    refined, _ = refine_elements([e1, e2], rgb)
+    by_id = {e.id: e for e in refined}
+    assert by_id["vlm_1"].style_hints.background == "#2563EB"
+    assert by_id["vlm_2"].style_hints.background == "#112233"
+
+
+def test_refine_detects_outlined_box_and_input_relabel():
+    # White page with a bordered white input box (interior matches page bg)
+    rgb = np.full((400, 800, 3), (255, 255, 255), dtype=np.uint8)
+    x0, y0, w, h = 100, 120, 300, 30
+    rgb[y0, x0:x0 + w] = (148, 163, 184)
+    rgb[y0 + h - 1, x0:x0 + w] = (148, 163, 184)
+    rgb[y0:y0 + h, x0] = (148, 163, 184)
+    rgb[y0:y0 + h, x0 + w - 1] = (148, 163, 184)
+
+    vlm_generic = UIElement(
+        id="vlm_in",
+        type="container",
+        bounds=BoundingBox(x0, y0, w, h),
+        style_hints=StyleHints(),
+    )
+    refined, report = refine_elements([vlm_generic], rgb)
+    matched = next(e for e in refined if e.id == "vlm_in")
+    assert matched.type == "input"
+    assert report.relabeled >= 1
+    assert matched.style_hints.background is not None
+

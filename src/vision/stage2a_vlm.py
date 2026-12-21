@@ -596,7 +596,14 @@ class ScreenVLMInference:
         self.model.eval()
         print("ScreenVLM model loaded successfully.")
 
-    def generate_response(self, pil_image: Image.Image, prompt_text: str = SCREENVLM_PROMPT) -> str:
+    def generate_response(
+        self,
+        pil_image: Image.Image,
+        prompt_text: str = SCREENVLM_PROMPT,
+        *,
+        do_sample: bool = False,
+        temperature: Optional[float] = None,
+    ) -> str:
         """Runs forward inference through ScreenVLM and returns raw ScreenTag text."""
         if self.use_remote:
             if self.remote_engine is None:
@@ -619,14 +626,18 @@ class ScreenVLMInference:
             return_tensors="pt",
         ).to(self.device)
 
+        generate_kwargs: Dict[str, Any] = {
+            "max_new_tokens": SCREENVLM_MAX_NEW_TOKENS,
+            "do_sample": do_sample,
+        }
+        if do_sample and temperature is not None:
+            generate_kwargs["temperature"] = temperature
+        if SCREENVLM_NO_REPEAT_NGRAM_SIZE > 0:
+            generate_kwargs["no_repeat_ngram_size"] = SCREENVLM_NO_REPEAT_NGRAM_SIZE
+
         import torch
         with torch.no_grad():
-            generated_ids = self.model.generate(
-                **inputs,
-                max_new_tokens=SCREENVLM_MAX_NEW_TOKENS,
-                do_sample=False,
-                no_repeat_ngram_size=SCREENVLM_NO_REPEAT_NGRAM_SIZE,
-            )
+            generated_ids = self.model.generate(**inputs, **generate_kwargs)
 
         prompt_length = inputs.input_ids.shape[1]
         output_text = self.processor.batch_decode(
@@ -700,7 +711,14 @@ def infer_elements(
             else:
                 if attempt > 0:
                     print(f"[Stage 2A] ScreenTag parse retry {attempt}/{max_retries}...")
-                raw_response = vlm_engine.generate_response(pil_image, prompt)
+                    if isinstance(vlm_engine, ScreenVLMInference):
+                        raw_response = vlm_engine.generate_response(
+                            pil_image, prompt, do_sample=True, temperature=0.2
+                        )
+                    else:
+                        raw_response = vlm_engine.generate_response(pil_image, prompt)
+                else:
+                    raw_response = vlm_engine.generate_response(pil_image, prompt)
 
             if use_screentag:
                 parsed_elements = parse_screentag_to_raw_elements(raw_response, img_w, img_h)

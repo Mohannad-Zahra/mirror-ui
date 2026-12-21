@@ -208,7 +208,7 @@ def test_resolve_cuda_dtype_falls_back_to_float16():
 
 
 def test_screenvlm_rejects_remote_mode():
-    with pytest.raises(ValueError, match="RemoteQwen2VLInference"):
+    with pytest.raises(ValueError, match="STAGE2A_REMOTE_URL"):
         ScreenVLMInference(device="cpu", use_remote=True)
 
 
@@ -355,5 +355,8 @@ def test_screenvlm_generate_response_passes_no_repeat_ngram_size():
 
     out = eng.generate_response(Image.new("RGB", (64, 64), color="white"))
     assert out == "<screentag></screentag>"
-    assert generate_calls["no_repeat_ngram_size"] == SCREENVLM_NO_REPEAT_NGRAM_SIZE
+    if SCREENVLM_NO_REPEAT_NGRAM_SIZE > 0:
+        assert generate_calls["no_repeat_ngram_size"] == SCREENVLM_NO_REPEAT_NGRAM_SIZE
+    else:
+        assert "no_repeat_ngram_size" not in generate_calls
     assert generate_calls["do_sample"] is False

@@ -286,18 +286,26 @@ def back_scale(
     return scaled
 
 
+def scale_uir_tree(root: UIRNode, stage1: Stage1Result) -> UIRNode:
+    """Back-scale ``root`` from normalized space to original pixel space."""
+    return back_scale(root, stage1.resize_ratio, stage1.original_size)
+
+
 def serialize_uir(
     root: UIRNode,
     stage1: Stage1Result,
     output_dir: Union[str, Path],
     save_debug_image: bool = False,
     original_image: Optional[Any] = None,
-) -> Tuple[str, ValidationReport]:
+    *,
+    pre_scaled: bool = False,
+    return_scaled: bool = False,
+) -> Union[Tuple[str, ValidationReport], Tuple[str, ValidationReport, UIRNode]]:
     """
     Back-scale coordinates to original pixel space, validate hard/soft rules
     and ``docs/schemas/ui_tree.schema.json``, and write ``ui_tree.json``.
     """
-    scaled_root = back_scale(root, stage1.resize_ratio, stage1.original_size)
+    scaled_root = root if pre_scaled else scale_uir_tree(root, stage1)
     report = validate_uir(scaled_root, stage1.original_size, apply_soft_fixes=True)
     if not report.ok:
         raise ValidationError(report)
@@ -326,6 +334,8 @@ def serialize_uir(
     if save_debug_image and original_image is not None:
         draw_uir_overlay(original_image, scaled_root, out_dir / "debug_overlay.png")
 
+    if return_scaled:
+        return str(out_path), report, scaled_root
     return str(out_path), report
 
 
