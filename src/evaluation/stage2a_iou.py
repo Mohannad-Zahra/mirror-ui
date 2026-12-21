@@ -175,7 +175,17 @@ def _load_gt_from_annotation(path: Path) -> Optional[Tuple[List[Tuple[str, Bound
         box = _box_from_dict(item)
         if box is not None:
             gt.append((normalize_rico_type(str(item.get("type", "container"))), box))
-    return (gt, (MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION)) if gt else None
+    norm_size = (MAX_IMAGE_DIMENSION, MAX_IMAGE_DIMENSION)
+    if isinstance(data, dict):
+        raw_size = data.get("size")
+        if (
+            isinstance(raw_size, (list, tuple))
+            and len(raw_size) == 2
+            and float(raw_size[0]) > 0
+            and float(raw_size[1]) > 0
+        ):
+            norm_size = (int(round(float(raw_size[0]))), int(round(float(raw_size[1]))))
+    return (gt, norm_size) if gt else None
 
 
 def _find_paired_image(ann_path: Path, images_dir: Path) -> Optional[Path]:
@@ -227,6 +237,14 @@ def _scale_pred_boxes_to_norm(
     ]
 
 
+def _has_nonempty_background(style_hints: Any) -> bool:
+    if isinstance(style_hints, Mapping):
+        bg = style_hints.get("background")
+    else:
+        bg = getattr(style_hints, "background", None)
+    return isinstance(bg, str) and bool(bg.strip())
+
+
 def evaluate_stage2a_iou(
     samples: Sequence[Tuple[str, Path, Optional[Path]]],
     predictions_by_id: Optional[Mapping[str, Sequence[Mapping[str, Any]]]] = None,
@@ -238,9 +256,14 @@ def evaluate_stage2a_iou(
     """
     all_gt_ious: List[float] = []
     per_type_ious: Dict[str, List[float]] = defaultdict(list)
+    per_class_gt: Dict[str, int] = defaultdict(int)
+    per_class_tp: Dict[str, int] = defaultdict(int)
     total_tp_50 = 0
+    total_class_tp_50 = 0
     total_gt = 0
     total_pred = 0
+    total_pred_nodes_for_style = 0
+    pred_nodes_with_bg = 0
     evaluated = 0
     failed_samples = 0
     engine = vlm_engine
@@ -263,6 +286,11 @@ def evaluate_stage2a_iou(
         if predictions_by_id is not None:
             raw_preds = predictions_by_id.get(sample_id, [])
             pred_boxes = _parse_prediction_list(raw_preds)
+            for item in raw_preds:
+                if isinstance(item, Mapping) and _box_from_dict(item) is not None:
+                    total_pred_nodes_for_style += 1
+                    if _has_nonempty_background(item.get("style_hints")):
+                        pred_nodes_with_bg += 1
         elif image_path is not None:
             if engine is None:
                 engine = create_default_vlm_engine()
@@ -270,6 +298,10 @@ def evaluate_stage2a_iou(
             sample_status = res.status
             if res.status != "success":
                 failed_samples += 1
+            for el in res.elements:
+                total_pred_nodes_for_style += 1
+                if _has_nonempty_background(getattr(el, "style_hints", None)):
+                    pred_nodes_with_bg += 1
             pred_boxes = _scale_pred_boxes_to_norm(
                 [(el.type, el.bounds) for el in res.elements],
                 image_path,
@@ -283,6 +315,14 @@ def evaluate_stage2a_iou(
         for (gt_type, _), gt_iou in zip(gt_boxes, matched["gt_ious"]):
             all_gt_ious.append(gt_iou)
             per_type_ious[gt_type].append(gt_iou)
+            per_class_gt[gt_type] += 1
+        for r, c, val in matched["matches"]:
+            if val >= 0.50:
+                gt_type = gt_boxes[r][0]
+                pred_type = pred_boxes[c][0]
+                if gt_type == pred_type:
+                    total_class_tp_50 += 1
+                    per_class_tp[gt_type] += 1
         total_tp_50 += matched["tp_50"]
         total_gt += matched["n_gt"]
         total_pred += matched["n_pred"]
@@ -309,6 +349,26 @@ def evaluate_stage2a_iou(
         if (precision_50 + recall_50) > 0
         else 0.0
     )
+    class_acc_on_matched = (
+        round(total_class_tp_50 / total_tp_50, 4) if total_tp_50 > 0 else 0.0
+    )
+    cls_prec_50 = (total_class_tp_50 / total_pred) if total_pred > 0 else 0.0
+    cls_rec_50 = (total_class_tp_50 / total_gt) if total_gt > 0 else 0.0
+    class_aware_f1_50 = (
+        round(2 * cls_prec_50 * cls_rec_50 / (cls_prec_50 + cls_rec_50), 4)
+        if (cls_prec_50 + cls_rec_50) > 0
+        else 0.0
+    )
+    per_class_recall = {
+        cls_name: round(per_class_tp.get(cls_name, 0) / gt_cnt, 4)
+        for cls_name, gt_cnt in sorted(per_class_gt.items())
+        if gt_cnt > 0
+    }
+    style_bg_coverage = (
+        round(pred_nodes_with_bg / total_pred_nodes_for_style, 4)
+        if total_pred_nodes_for_style > 0
+        else 0.0
+    )
 
     return {
         "mean_iou": mean_iou,
@@ -319,6 +379,10 @@ def evaluate_stage2a_iou(
         "precision_at_50": precision_50,
         "recall_at_50": recall_50,
         "f1_at_50": f1_50,
+        "class_accuracy_on_matched": class_acc_on_matched,
+        "class_aware_f1@0.50": class_aware_f1_50,
+        "per_class_recall": per_class_recall,
+        "style_background_coverage": style_bg_coverage,
         "sample_count": evaluated,
         "failed_inference_count": failed_samples,
     }
@@ -337,6 +401,9 @@ def render_stage2a_iou_markdown(report: Mapping[str, Any]) -> str:
         f"| Precision @ IoU 0.50 | {report.get('precision_at_50', 0.0):.4f} |",
         f"| Recall @ IoU 0.50 | {report.get('recall_at_50', 0.0):.4f} |",
         f"| F1 @ IoU 0.50 | {report.get('f1_at_50', 0.0):.4f} |",
+        f"| Class Accuracy on Matched | {report.get('class_accuracy_on_matched', 0.0):.4f} |",
+        f"| Class-Aware F1 @ IoU 0.50 | {report.get('class_aware_f1@0.50', 0.0):.4f} |",
+        f"| Style Background Coverage | {report.get('style_background_coverage', 0.0):.4f} |",
         "",
         "## Per-Type Mean IoU",
         "",

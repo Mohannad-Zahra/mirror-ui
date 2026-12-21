@@ -9,8 +9,10 @@ from PIL import Image
 from configs.config import UI_TYPE_VOCABULARY
 from src.common.types import BoundingBox
 from src.evaluation.fetch_rico_pairs import fetch_rico_pairs
+from src.evaluation.harness_eval import FAILURE_TAXONOMY, classify_failures, load_split_manifest
 from src.evaluation.hierarchy_ted import evaluate_hierarchy_ted
 from src.evaluation.stage2a_iou import (
+    _load_gt_from_annotation,
     _load_samples_and_predictions,
     evaluate_stage2a_iou,
     match_predictions_to_gt,
@@ -340,3 +342,84 @@ def test_fetch_rico_pairs_skips_invalid_and_activity_null(tmp_path):
     assert len(manifest) == 2
     assert [entry["id"] for entry in manifest] == ["0000", "0001"]
     assert not (out_dir / "images" / "0002.png").exists()
+
+
+def test_stage2a_iou_reads_non_rico_size_and_class_metrics(tmp_path):
+    landing_gt = Path(__file__).parent / "fixtures" / "landing_page_gt.json"
+    loaded = _load_gt_from_annotation(landing_gt)
+    assert loaded is not None
+    gt_boxes, norm_size = loaded
+    assert norm_size == (1280, 800)
+    assert len(gt_boxes) > 0
+
+    gt_data = json.loads(landing_gt.read_text(encoding="utf-8"))
+    preds = []
+    for i, el in enumerate(gt_data["elements"]):
+        # Flip the type of the first element to test class_accuracy_on_matched < 1.0
+        el_type = "input" if i == 0 else el["type"]
+        bg = "#1E293B" if i % 2 == 0 else None
+        preds.append({
+            "type": el_type,
+            "bounds": el["bounds"],
+            "style_hints": {"background": bg},
+        })
+
+    report = evaluate_stage2a_iou(
+        [("landing_page", landing_gt, None)],
+        predictions_by_id={"landing_page": preds},
+    )
+    assert report["f1_at_50"] == pytest.approx(1.0)
+    assert report["class_accuracy_on_matched"] < 1.0
+    assert report["class_aware_f1@0.50"] == pytest.approx(report["class_accuracy_on_matched"], abs=1e-3)
+    assert "button" in report["per_class_recall"]
+    assert report["style_background_coverage"] == pytest.approx(0.5, abs=1e-3)
+
+
+def test_classify_failures_taxonomy_predicates():
+    assert len(FAILURE_TAXONOMY) == 13
+    record = {
+        "recall_at_50": 0.4,
+        "ocr_recall": 0.5,
+        "uir_node_count": 8,
+        "uir_depth": 1,
+        "style_background_coverage": 0.1,
+        "uir_missing_bounds_count": 2,
+        "validation_status": "syntax_failed",
+        "compiled": False,
+        "console_errors": [
+            "SyntaxError: Unexpected end of input",
+            "Failed to resolve import 'lucide-react' invalid icon",
+        ],
+        "is_blank_page": True,
+        "stretch_violations": [{"node_id": "card_0", "w_ref": 300, "w_cand": 1200}],
+        "color_sim": 0.3,
+        "text_recall": 0.5,
+        "missing_texts": ["Buy Now"],
+    }
+    labels = classify_failures(record)
+    assert set(labels) == set(FAILURE_TAXONOMY)
+
+    clean = {
+        "recall_at_50": 0.95,
+        "ocr_recall": 0.99,
+        "uir_node_count": 8,
+        "uir_depth": 4,
+        "style_background_coverage": 0.8,
+        "uir_missing_bounds_count": 0,
+        "validation_status": "passed",
+        "compiled": True,
+        "is_blank_page": False,
+        "stretch_violations": [],
+        "color_sim": 0.92,
+        "text_recall": 1.0,
+        "missing_texts": [],
+    }
+    assert classify_failures(clean) == []
+
+
+def test_harness_splits_manifest_exists():
+    splits_path = Path(__file__).parent / "fixtures" / "harness_splits.json"
+    dev_entries = load_split_manifest(splits_path, "dev")
+    assert {e["id"] for e in dev_entries} == {"landing_page", "cards_page"}
+    assert load_split_manifest(splits_path, "val") == []
+    assert load_split_manifest(splits_path, "test") == []

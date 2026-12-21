@@ -230,6 +230,44 @@ def test_the_outcome_serializes_for_session_state():
     assert state["render_status"] == STATUS_RENDERED
     assert state["render_screenshot"] == str(Path("shot.png"))
     assert state["render_width"] == 8
+    assert state["render_console_errors"] == []
+    assert state["render_rendered_texts"] == []
+    assert state["render_dom_styles"] == {}
+    assert state["render_is_blank_page"] is False
+
+
+def test_telemetry_preserved_on_blank_failure_and_success():
+    fail_outcome = run(render_staged(
+        Path("anywhere"), screenshot_path=Path("shot.png"),
+        launcher=fake_launcher({"url": "http://127.0.0.1:5173/"}),
+        shooter=fake_shooter({
+            "error": "nothing rendered",
+            "page_errors": ["ReferenceError: foo is not defined"],
+            "rendered_texts": [],
+            "dom_styles": {},
+            "is_blank_page": True,
+        })))
+    assert fail_outcome.status == STATUS_RENDER_FAILED
+    assert fail_outcome.console_errors == ("ReferenceError: foo is not defined",)
+    assert fail_outcome.is_blank_page is True
+    assert fail_outcome.to_state()["render_console_errors"] == ["ReferenceError: foo is not defined"]
+    assert fail_outcome.to_state()["render_is_blank_page"] is True
+
+    ok_outcome = run(render_staged(
+        Path("anywhere"), viewport=(800, 600), screenshot_path=Path("shot.png"),
+        launcher=fake_launcher({"url": "http://127.0.0.1:5173/"}),
+        shooter=fake_shooter({
+            "width": 800, "height": 600,
+            "console_errors": ["console.error: minor warning"],
+            "rendered_texts": ["MirrorUI", "Get Started"],
+            "dom_styles": {"btn_0": {"backgroundColor": "rgb(37, 99, 235)", "width": 160, "height": 40}},
+            "is_blank_page": False,
+        })))
+    assert ok_outcome.status == STATUS_RENDERED
+    assert ok_outcome.console_errors == ("console.error: minor warning",)
+    assert ok_outcome.rendered_texts == ("MirrorUI", "Get Started")
+    assert ok_outcome.dom_styles["btn_0"]["width"] == 160
+    assert ok_outcome.is_blank_page is False
 
 
 # --- the real toolchain ------------------------------------------------------
