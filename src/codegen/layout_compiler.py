@@ -521,6 +521,66 @@ def _dedupe_classes(items: Sequence[str]) -> str:
     return " ".join(out)
 
 
+def _strip_gap_classes(classes: Sequence[str]) -> List[str]:
+    """Remove uniform ``gap-*`` utility tokens when using exact pairwise margins."""
+    out: List[str] = []
+    for raw in classes:
+        for tok in str(raw).split():
+            if not tok.startswith("gap-"):
+                out.append(tok)
+    return out
+
+
+def _inject_class_tokens(jsx: str, tokens: Sequence[str]) -> str:
+    """Inject extra class tokens into the first ``className="..."`` attribute."""
+    if not tokens:
+        return jsx
+    m = re.search(r'className="([^"]*)"', jsx)
+    if not m:
+        return jsx
+    merged = _dedupe_classes([m.group(1), " ".join(tokens)])
+    return jsx[:m.start(1)] + merged + jsx[m.end(1):]
+
+
+def _child_y_span(node: Mapping[str, Any], nodes_geo: Mapping[str, Mapping[str, Any]]) -> Tuple[float, float]:
+    cid = str(node.get("id") or "")
+    cgeo = nodes_geo.get(cid)
+    if cgeo:
+        y = _num(cgeo.get("y"))
+        h = _num(cgeo.get("h"))
+        return y, y + h
+    bounds = node.get("bounds") or {}
+    y = _num(bounds.get("y"))
+    h = _num(bounds.get("h"))
+    return y, y + h
+
+
+def _pairwise_mt_px(y: float, prev_bottom: Optional[float]) -> int:
+    if prev_bottom is None:
+        return 0
+    return max(0, min(120, int(round(y - prev_bottom))))
+
+
+def _render_stacked_child_text_nodes(node: Mapping[str, Any], indent: int) -> Optional[str]:
+    """Render multi-line ``child_text_nodes`` as stacked ``<p>`` elements sorted by ``bounds.y``."""
+    raw_ctns = node.get("child_text_nodes") or []
+    valid: List[Tuple[float, float, str]] = []
+    for ctn in raw_ctns:
+        if not isinstance(ctn, Mapping):
+            continue
+        txt = str(ctn.get("text") or "").strip()
+        if not txt:
+            continue
+        b = ctn.get("bounds") or {}
+        valid.append((_num(b.get("y")), _num(b.get("x")), txt))
+    if len(valid) < 2:
+        return None
+    valid.sort(key=lambda item: (item[0], item[1]))
+    pad = " " * indent
+    lines = [f'{pad}  <p>{_escape_jsx_text(txt)}</p>' for _, _, txt in valid]
+    return f'{pad}<div className="flex flex-col gap-1">\n' + "\n".join(lines) + f'\n{pad}</div>'
+
+
 def _node_text_content(node: Mapping[str, Any]) -> str:
     text = node.get("text")
     if isinstance(text, str) and text.strip():
@@ -763,34 +823,58 @@ def _render_node(
     tag = safe_patch_tag or tag_by_type.get(ntype, "div")
     role_attr = ' role="dialog" aria-modal="true"' if ntype == "modal" and tag == "div" else ""
 
+    direction = str(node.get("direction") or "none").lower()
+    use_pairwise_y = len(children) >= 2 and direction in ("column", "none")
+
+    def _render_column_children(items: Sequence[Mapping[str, Any]], child_indent: int,
+                                initial_prev_bottom: Optional[float] = None) -> Tuple[List[str], Optional[float]]:
+        rendered_items: List[str] = []
+        prev_bottom = initial_prev_bottom
+        for child in items:
+            cy, cbottom = _child_y_span(child, nodes_geo)
+            mt_px = _pairwise_mt_px(cy, prev_bottom) if use_pairwise_y else 0
+            r = _render_node(
+                child, nodes_geo, content_max_w, visual_context, patches, used_icons,
+                child_indent, canvas_w=canvas_w,
+            )
+            if mt_px > 0:
+                r = _inject_class_tokens(r, [f"mt-[{mt_px}px]"])
+            rendered_items.append(r)
+            prev_bottom = cbottom if prev_bottom is None else max(prev_bottom, cbottom)
+        return rendered_items, prev_bottom
+
     if is_band:
         has_full_width_child = bool(children) and any(
             bool((nodes_geo.get(str(c.get("id") or "")) or {}).get("is_full_width"))
             for c in children
         )
         if has_full_width_child:
-            outer_cls = _dedupe_classes(base_width_cls + layout_cls + style_cls + extra_classes)
-            gap_y = int(geo.get("gap_y_px") or 0)
+            outer_layout = _strip_gap_classes(layout_cls) if use_pairwise_y else layout_cls
+            outer_cls = _dedupe_classes(base_width_cls + outer_layout + style_cls + extra_classes)
             parts: List[str] = []
             if text_raw and not _descendants_contain_text(children, text_raw):
                 parts.append(f'{pad}  <span className="max-w-[{content_max_w}px] mx-auto w-full">{text_esc}</span>')
             run: List[Mapping[str, Any]] = []
+            prev_bottom: Optional[float] = None
 
             def _flush_run(items: List[Mapping[str, Any]]) -> None:
+                nonlocal prev_bottom
                 if not items:
                     return
+                first_y, _ = _child_y_span(items[0], nodes_geo)
+                group_mt = _pairwise_mt_px(first_y, prev_bottom) if use_pairwise_y else 0
                 group_cls = ["max-w-[" + str(content_max_w) + "px]", "mx-auto", "w-full", "flex", "flex-col"]
-                if gap_y > 0:
-                    group_cls.append(f"gap-[{min(gap_y, 120)}px]")
-                rendered_group = "\n".join(
-                    _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 4, canvas_w=canvas_w)
-                    for c in items
-                )
+                if group_mt > 0:
+                    group_cls.append(f"mt-[{group_mt}px]")
+                rendered_items, run_bottom = _render_column_children(items, indent + 4)
+                rendered_group = "\n".join(rendered_items)
                 parts.append(
                     f'{pad}  <div className="{" ".join(group_cls)}">\n'
                     f'{rendered_group}\n'
                     f'{pad}  </div>'
                 )
+                if run_bottom is not None:
+                    prev_bottom = run_bottom if prev_bottom is None else max(prev_bottom, run_bottom)
 
             for c in children:
                 cid = str(c.get("id") or "")
@@ -798,9 +882,16 @@ def _render_node(
                 if c_is_full:
                     _flush_run(run)
                     run = []
-                    parts.append(
-                        _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 2, canvas_w=canvas_w)
+                    cy, cbottom = _child_y_span(c, nodes_geo)
+                    mt_px = _pairwise_mt_px(cy, prev_bottom) if use_pairwise_y else 0
+                    rendered_c = _render_node(
+                        c, nodes_geo, content_max_w, visual_context, patches, used_icons,
+                        indent + 2, canvas_w=canvas_w,
                     )
+                    if mt_px > 0:
+                        rendered_c = _inject_class_tokens(rendered_c, [f"mt-[{mt_px}px]"])
+                    parts.append(rendered_c)
+                    prev_bottom = cbottom if prev_bottom is None else max(prev_bottom, cbottom)
                 else:
                     run.append(c)
             _flush_run(run)
@@ -814,15 +905,14 @@ def _render_node(
         outer_cls = _dedupe_classes(base_width_cls + style_cls + extra_classes)
         has_h_pad = any(c.startswith(("px-[", "pl-[", "pr-[")) for c in pad_cls)
         inner_max_w = canvas_w if has_h_pad else content_max_w
-        inner_cls = _dedupe_classes([f"max-w-[{inner_max_w}px]", "mx-auto", "w-full"] + layout_cls + pad_cls)
+        inner_layout = _strip_gap_classes(layout_cls) if use_pairwise_y else layout_cls
+        inner_cls = _dedupe_classes([f"max-w-[{inner_max_w}px]", "mx-auto", "w-full"] + inner_layout + pad_cls)
         if children:
             extra_text_line = ""
             if text_raw and not _descendants_contain_text(children, text_raw):
                 extra_text_line = f'{pad}    <span>{text_esc}</span>\n'
-            rendered_children = "\n".join(
-                _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 4, canvas_w=canvas_w)
-                for c in children
-            )
+            rendered_items, _ = _render_column_children(children, indent + 4)
+            rendered_children = "\n".join(rendered_items)
             return (
                 f'{pad}<{tag} {id_attr}{aria_attr}{role_attr} className="{outer_cls}">\n'
                 f'{pad}  <div className="{inner_cls}">\n'
@@ -830,22 +920,34 @@ def _render_node(
                 f'{pad}  </div>\n'
                 f'{pad}</{tag}>'
             )
+        stacked = _render_stacked_child_text_nodes(node, indent + 4)
+        if stacked is not None:
+            return (
+                f'{pad}<{tag} {id_attr}{aria_attr}{role_attr} className="{outer_cls}">\n'
+                f'{pad}  <div className="{inner_cls}">\n'
+                f'{stacked}\n'
+                f'{pad}  </div>\n'
+                f'{pad}</{tag}>'
+            )
         content_line = f'{pad}  <div className="{inner_cls}">{text_esc}</div>\n' if text_raw else ""
         return f'{pad}<{tag} {id_attr}{aria_attr}{role_attr} className="{outer_cls}">\n{content_line}{pad}</{tag}>'
 
-    cls = _dedupe_classes(base_width_cls + layout_cls + pad_cls + style_cls + extra_classes)
+    eff_layout = _strip_gap_classes(layout_cls) if use_pairwise_y else layout_cls
+    cls = _dedupe_classes(base_width_cls + eff_layout + pad_cls + style_cls + extra_classes)
     if children:
         extra_text_line = ""
         if text_raw and not _descendants_contain_text(children, text_raw):
             extra_text_line = f'{pad}  <span>{text_esc}</span>\n'
-        rendered_children = "\n".join(
-            _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 2, canvas_w=canvas_w)
-            for c in children
-        )
+        rendered_items, _ = _render_column_children(children, indent + 2)
+        rendered_children = "\n".join(rendered_items)
         return f'{pad}<{tag} {id_attr}{aria_attr}{role_attr} className="{cls}">\n{extra_text_line}{rendered_children}\n{pad}</{tag}>'
 
     if ntype == "table":
         return f'{pad}<table {id_attr}{aria_attr} className="{cls}"><tbody><tr><td>{text_esc}</td></tr></tbody></table>'
+
+    stacked = _render_stacked_child_text_nodes(node, indent + 2)
+    if stacked is not None:
+        return f'{pad}<{tag} {id_attr}{aria_attr}{role_attr} className="{cls}">\n{stacked}\n{pad}</{tag}>'
 
     return f'{pad}<{tag} {id_attr}{aria_attr}{role_attr} className="{cls}">{text_esc}</{tag}>'
 

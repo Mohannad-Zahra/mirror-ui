@@ -349,3 +349,58 @@ def test_large_gap_is_clamped_to_120px():
     assert "gap-[120px]" in jsx
 
 
+def test_flush_header_and_hero_use_pairwise_vertical_margin_with_zero_gap():
+    tree = {
+        "image_dimensions": {"width": 1280, "height": 800},
+        "root": _node(
+            "root",
+            "container",
+            0, 0, 1280, 800,
+            direction="column",
+            children=[
+                _node("hdr", "header", 0, 0, 1280, 64, text="Top Bar"),
+                _node("hero", "section", 0, 64, 1280, 261, text="Hero"),
+                _node("cards", "card", 80, 360, 1120, 200, text="Cards"),
+                _node("ftr", "footer", 0, 720, 1280, 80, text="Footer"),
+            ],
+        ),
+    }
+    jsx = compile_uir_to_jsx(tree)["src/App.jsx"]
+    root_tag = jsx.split('<div data-uir-id="root"', 1)[1].split(">", 1)[0]
+    assert "gap-" not in root_tag
+    hero_tag = jsx.split('<section data-uir-id="hero"', 1)[1].split(">", 1)[0]
+    assert "mt-[" not in hero_tag
+    assert "gap-[35px]" not in jsx
+    # Non-flush card group gets exact 360 - (64 + 261) = 35px top margin.
+    assert "mt-[35px]" in jsx
+
+
+def test_container_with_multiline_child_text_nodes_stacks_paragraphs():
+    tree = {
+        "image_dimensions": {"width": 600, "height": 400},
+        "root": _node(
+            "root",
+            "container",
+            0, 0, 600, 400,
+            children=[
+                _node(
+                    "checklist",
+                    "card",
+                    20, 20, 240, 160,
+                    child_text_nodes=[
+                        {"text": "Run tests", "bounds": {"x": 36, "y": 110, "w": 120, "h": 20}},
+                        {"text": "Audit layout", "bounds": {"x": 36, "y": 40, "w": 120, "h": 20}},
+                        {"text": "Check colors", "bounds": {"x": 36, "y": 75, "w": 120, "h": 20}},
+                    ],
+                ),
+            ],
+        ),
+    }
+    jsx = compile_uir_to_jsx(tree)["src/App.jsx"]
+    assert "flex flex-col gap-1" in jsx
+    i_audit = jsx.index("<p>Audit layout</p>")
+    i_colors = jsx.index("<p>Check colors</p>")
+    i_tests = jsx.index("<p>Run tests</p>")
+    assert i_audit < i_colors < i_tests
+
+

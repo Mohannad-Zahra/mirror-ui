@@ -24,6 +24,19 @@ _ROUNDED_DIST_THRESHOLD = 20.0
 _SHADOW_SM_DROP = 0.03
 _SHADOW_MD_DROP = 0.12
 _TEXT_INK_DIST_THRESHOLD = 22.0
+_INK_BORDER_TYPES = frozenset({"card", "section", "input", "button", "container"})
+_INK_BORDER_LUM_DROP = 35.0
+_STRUCTURAL_TYPES = frozenset({
+    "card", "section", "header", "footer", "container",
+    "navbar", "sidebar", "modal", "form", "list", "table",
+})
+_LEAF_TEXT_TYPES = frozenset({
+    "text_block", "button", "input", "link", "badge",
+    "tab", "checkbox", "radio", "switch", "select", "textarea",
+})
+_FULL_WIDTH_BAR_TYPES = frozenset({"header", "footer", "navbar"})
+_MAX_STRUCTURAL_FONT_PX = 36
+_MAX_LEAF_FONT_PX = 72
 
 
 def _to_rgb_uint8(arr: np.ndarray) -> np.ndarray:
@@ -260,6 +273,50 @@ def _detect_border(
     return f"1px solid {_rgb_hex((int(round(final_med[0])), int(round(final_med[1])), int(round(final_med[2]))))}"
 
 
+def _detect_ink_border(
+    rgb: np.ndarray,
+    box: Tuple[int, int, int, int],
+    interior_rgb: Tuple[int, int, int],
+) -> Optional[str]:
+    """Detect thin dark ink borders around nodes on light/sketch backgrounds."""
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    if w < 10 or h < 10:
+        return None
+    interior_lum_255 = _luminance(np.array(interior_rgb, dtype=np.float32)) * 255.0
+    if interior_lum_255 < 0.75 * 255.0:
+        return None
+    dark_thresh = interior_lum_255 - _INK_BORDER_LUM_DROP
+
+    strip = 3
+    edge_defs = (
+        (rgb[y0:min(y1, y0 + strip), x0:x1], 0),          # top: min along rows
+        (rgb[max(y0, y1 - strip):y1, x0:x1], 0),          # bottom: min along rows
+        (rgb[y0:y1, x0:min(x1, x0 + strip)], 1),          # left: min along cols
+        (rgb[y0:y1, max(x0, x1 - strip):x1], 1),          # right: min along cols
+    )
+    valid_edges = 0
+    dark_pixels: List[np.ndarray] = []
+    for patch, axis in edge_defs:
+        if patch.size == 0:
+            continue
+        pf = patch.astype(np.float32)
+        lum = 0.2126 * pf[:, :, 0] + 0.7152 * pf[:, :, 1] + 0.0722 * pf[:, :, 2]
+        line_min = np.min(lum, axis=axis)
+        if line_min.size == 0:
+            continue
+        if float(np.mean(line_min < dark_thresh)) >= _BORDER_SIDE_COVERAGE:
+            valid_edges += 1
+            dark_mask = lum < dark_thresh
+            if np.any(dark_mask):
+                dark_pixels.append(patch[dark_mask])
+
+    if valid_edges < 3 or not dark_pixels:
+        return None
+    all_dark = np.concatenate(dark_pixels, axis=0)
+    return f"1px solid {_rgb_hex(_median_rgb(all_dark))}"
+
+
 def _detect_rounded(
     rgb: np.ndarray,
     box: Tuple[int, int, int, int],
@@ -424,7 +481,7 @@ def _sample_text_metrics(
         ink_w = ix1 - ix0
         if node.child_text_nodes or node.type == "text_block":
             font_heights.append(float(ty1 - ty0))
-        else:
+        elif node.type in _LEAF_TEXT_TYPES:
             font_heights.append(float(ink_h) / 0.78)
         ink_x_spans.append((tx0 + ix0 - x0, tx0 + ix1 - x0))
         bbox_area = max(1, ink_w * ink_h)
@@ -444,6 +501,10 @@ def _sample_text_metrics(
         font_size_px = max(8, int(round(med_h * 0.78)))
     elif node.type == "text_block" and node.bounds.h > 0:
         font_size_px = max(8, int(round(node.bounds.h * 0.78)))
+
+    if font_size_px is not None:
+        max_px = _MAX_STRUCTURAL_FONT_PX if node.type in _STRUCTURAL_TYPES else _MAX_LEAF_FONT_PX
+        font_size_px = max(8, min(max_px, font_size_px))
 
     font_weight: Optional[str] = None
     if ink_densities and font_size_px is not None:
@@ -537,10 +598,20 @@ def extract_visual_attributes(rgb_image: np.ndarray, uir_root: UIRNode) -> Dict[
             effective_bg_rgb = _parse_hex(existing_bg) or sampled_bg
 
         if not node.style_hints.border:
-            node.style_hints.border = _detect_border(rgb, box, effective_bg_rgb, exterior)
+            detected_border = _detect_border(rgb, box, effective_bg_rgb, exterior)
+            if not detected_border and node.type in _INK_BORDER_TYPES:
+                detected_border = _detect_ink_border(rgb, box, effective_bg_rgb)
+            node.style_hints.border = detected_border
 
         if not node.style_hints.rounded:
-            node.style_hints.rounded = _detect_rounded(rgb, box, effective_bg_rgb, node.style_hints.border)
+            rounded = _detect_rounded(rgb, box, effective_bg_rgb, node.style_hints.border)
+            is_full_width_bar = (
+                node.type in _FULL_WIDTH_BAR_TYPES
+                or (img_w > 0 and (box[2] - box[0]) >= 0.85 * img_w)
+            )
+            if is_full_width_bar and rounded == "full":
+                rounded = "none"
+            node.style_hints.rounded = rounded
 
         if not node.style_hints.shadow:
             node.style_hints.shadow = _detect_shadow(rgb, box)

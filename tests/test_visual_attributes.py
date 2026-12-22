@@ -146,3 +146,61 @@ def test_band_wrapper_skips_background_border_and_rounded_sampling():
     assert band.style_hints.shadow == "none"
     assert ctx["nodes"]["band_1"]["grid_columns"] == 2
 
+
+def test_structural_card_does_not_get_giant_font_size_from_box_height():
+    img = np.full((300, 400, 3), (255, 255, 255), dtype=np.uint8)
+    # Draw tall dark stroke inside a card without child_text_nodes
+    img[60:220, 80:160] = (30, 30, 30)
+    card_no_ocr = _node("card_no_ocr", "card", 40, 40, 200, 200, text="Open")
+    card_big_ocr = _node(
+        "card_big_ocr",
+        "card",
+        250, 40, 120, 200,
+        text="Big",
+        child_text_nodes=[TextRegion(text="Big", bounds=BoundingBox(260, 60, 100, 100))],
+    )
+    root = _node("root", "container", 0, 0, 400, 300, children=[card_no_ocr, card_big_ocr])
+
+    ctx = extract_visual_attributes(img, root)
+    assert ctx["nodes"]["card_no_ocr"]["font_size_px"] is None
+    assert ctx["nodes"]["card_big_ocr"]["font_size_px"] <= 36
+
+
+def test_full_width_header_never_gets_rounded_full():
+    img = np.full((200, 400, 3), (255, 255, 255), dtype=np.uint8)
+    # Dark bar spanning full width with bright corner icons/cutouts simulating pill corners
+    img[0:50, 0:400] = (40, 50, 60)
+    for cy, dy, cx, dx in (
+        (0, 1, 0, 1),
+        (0, 1, 399, -1),
+        (49, -1, 0, 1),
+        (49, -1, 399, -1),
+    ):
+        for r in range(24):
+            for c in range(24):
+                if r + c < 24:
+                    img[cy + dy * r, cx + dx * c] = (255, 255, 255)
+    hdr = _node("hdr", "header", 0, 0, 400, 50)
+    root = _node("root", "container", 0, 0, 400, 200, children=[hdr])
+
+    extract_visual_attributes(img, root)
+    assert hdr.style_hints.rounded != "full"
+    assert hdr.style_hints.rounded == "none"
+
+
+def test_white_card_with_thin_dark_ink_border_detected():
+    img = np.full((200, 300, 3), (255, 255, 255), dtype=np.uint8)
+    x0, y0, w, h = 30, 30, 140, 100
+    x1, y1 = x0 + w, y0 + h
+    # Hand-drawn-like dark ink border (1px inside a 3px perimeter band)
+    img[y0 + 1, x0:x1] = (45, 45, 45)
+    img[y1 - 2, x0:x1] = (45, 45, 45)
+    img[y0:y1, x0 + 1] = (45, 45, 45)
+    img[y0:y1, x1 - 2] = (45, 45, 45)
+    card = _node("sketch_card", "card", x0, y0, w, h)
+    root = _node("root", "container", 0, 0, 300, 200, children=[card])
+
+    extract_visual_attributes(img, root)
+    assert card.style_hints.border is not None
+    assert card.style_hints.border.startswith("1px solid #")
+
