@@ -4,34 +4,48 @@ Methodology: iterative harness evolution around frozen weights (`docling-project
 
 ## Split Status
 
-- `dev` (`tests/fixtures/landing_page.png`): Live runs recorded below.
-- `dev` (`tests/fixtures/cards_page.png`): Pipeline 1 live run recorded (`band_0` recovered 3-card row; EasyOCR returned 0 regions); Pipeline 2 arms `Pending`.
-- `val` (unseen validation split): `Pending`.
+- `dev`: 5 pages (`landing_page.png`, `cards_page.png`, `data/rico/images/0000.png`, `data/rico/images/0002.png`, `tests/fixtures/sketch_dashboard.png`). Live results recorded below.
+- `val`: 2 unseen RICO dataset pages (`data/rico/images/0025.png`, `data/rico/images/0010.png`). Live Iteration 5 results recorded below.
 - `test` (held-out test split): `Pending`.
 
-## Live Results — `dev` / `landing_page.png` (`1280x800`)
+## Multi-Page Progression — `Arm 3` (Deterministic `layout_compiler.py`, 0 LLM Calls)
 
-| Iteration | Arm | Harness Configuration | Syntax Gate | Syntax Repairs | Render Status | Score | CLI Exit |
+| Page | Type | Iter 1 | Iter 2 | Iter 3 | Iter 4 | Iter 5 | Total Lift |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1 | `Arm 0` | Baseline raw SLM fanout (no `visual_context`/bounds, no correction) | N/A | N/A | Blank page (`16/33` untagged) | `N/A` | `1` |
-| 1 | `Arm 1` | Grounded UIR + fixed gates/repair + correction (raw SLM fanout) | `passed` | `0` | Blank page (`21/33` untagged) | `null` | `0` |
-| 1 | `Arm 3` | Deterministic `layout_compiler.py` only (0 LLM calls) | `passed` | `0` | Rendered (`1` iter) | `0.3512` (`visual_composite`) | `0` |
-| 1 | `Arm 2` | `layout_compiler.py` + SLM JSON refinement patches + closed-loop correction | `passed` | `0` | Rendered (`3` iters, best iter `3`) | `0.5200` (`best_score`) | `0` |
-| 2 | `Arm 3` | After Iteration 2 live-trace fixes (below) | `passed` | `0` | Rendered (`1` iter) | `0.4162` (`visual_composite`) | `0` |
-| 2 | `Arm 2` | After Iteration 2 live-trace fixes (below) | `passed` | `0` | Rendered (`3` iters, best iter `3`) | `0.5927` (`best_score`) | `0` |
+| `landing_page` | Desktop (`1280x800`) | `0.3512` | `0.4162` | `0.4242` | `0.4475` | `0.6294` | `+0.2782` (`+79.2%`) |
+| `cards_page` | Desktop (`1600x1000`) | — | — | `0.6730` | `0.6803` | `0.7268` | `+0.0538` (`+8.0%`) |
+| `sketch_dashboard` | Generated sketch (`1344x756`) | — | — | `0.4381` | `0.4800` | `0.5331` | `+0.0950` (`+21.7%`) |
+| `rico_0000` | Mobile wireframe (`1440x2560`) | — | — | `0.9102` | `0.9102` | `0.9127` | `+0.0025` |
+| `rico_0002` | Mobile wireframe (`1440x2560`) | — | — | `0.3977` | `0.3977` | `0.3965` | `-0.0012` |
+| `rico_0025` (unseen `val`) | Mobile wireframe (`1440x2560`) | — | — | — | — | `0.4380` | `exit 0` |
+| `rico_0010` (unseen `val`) | Mobile wireframe (`1440x2560`) | — | — | — | — | `0.4332` | `exit 0` |
 
-## Failure Trace Diagnosis & Iteration 2 Fixes
+## Live Results — `Arm 0`, `Arm 1`, and `Arm 2` (`Qwen/Qwen2.5-Coder-7B-Instruct-AWQ`)
 
-Inspecting Iteration 1 live traces (`ui_tree.json`, `landing_page_debug_overlay.png`, and `landing_arm3/src/App.jsx`) exposed six general harness defects:
+| Page | Split | Iteration | Arm | Syntax Gate | Syntax Repairs | Render Status | Score | CLI Exit |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `landing_page` | `dev` | 1 | `Arm 0` | N/A | N/A | Blank page (`16/33` untagged) | `N/A` | `1` |
+| `landing_page` | `dev` | 1 | `Arm 1` | `passed` | `0` | Blank page (`21/33` untagged) | `null` | `0` |
+| `landing_page` | `dev` | 1 | `Arm 2` | `passed` | `0` | Rendered (`3` iters) | `0.5200` (`best_score`) | `0` |
+| `landing_page` | `dev` | 2 | `Arm 2` | `passed` | `0` | Rendered (`3` iters) | `0.5927` (`best_score`) | `0` |
+| `landing_page` | `dev` | 5 | `Arm 2` | `passed` | `0` | Rendered | `0.7695` | `0` |
+| `sketch_dashboard` | `dev` | 3 | `Arm 2` | `passed` | `0` | Rendered (`3` iters) | `0.6636` | `0` |
+| `sketch_dashboard` | `dev` | 5 | `Arm 2` | `passed` | `0` | Rendered | `0.8578` | `0` |
+| `rico_0000` | `dev` | 3 | `Arm 2` | `passed` | `0` | Rendered (`1` iter) | `0.6972` | `0` |
+| `rico_0025` | `val` | 5 | `Arm 2` | `passed` | `0` | Rendered | `0.3949` | `0` |
 
-1. **Full-width horizontal band misclassified as `button`** (`src/vision/stage2a_cv_refine.py`): restricted `button` width to `< 0.50 * W` and classified non-header/non-footer bands with `w >= 0.85 * W` as `section`.
-2. **Empty overlapping ghost `text_block` blocking horizontal banding** (`src/vision/stage4_containment.py`): added `prune_empty_ghost_text_blocks()` before containment and Stage 4.5 banding; recovered `band_2` (2-column signup card + image row).
-3. **OCR text attaching to outer structural containers instead of inner `text_block` leaves** (`src/vision/stage3_fusion.py`): prioritized `text_block` and leaf elements over structural containers when `overlap_ratio >= assignment_threshold`; recovered all four KPI card labels (`Users`, `Uptime`, `Teams`, `Rating`) and header brand text (`Acme`).
-4. **Synthetic `band_*` wrappers sampling child colors/borders** (`src/vision/visual_attributes.py`): kept synthetic `band_*` nodes transparent (`background=None`, `border=None`, `rounded="none"`, `shadow="none"`).
-5. **Layout compiler full-width containment, `justify-between` gap, and container text loss** (`src/codegen/layout_compiler.py`): rendered full-width children outside `max-w-[content_max_w] mx-auto`, omitted oversized literal `gap-[...]` on `justify-between` rows when `gap_x_px > 120`, and rendered unrepresented container `node.text` and tiny `image` brand labels.
-6. **Unnecessary RAG initialization on deterministic `Arm 3`** (`run_codegen_pipeline.py`): skipped `PatternStore` initialization when `arm == 3`.
+Note: Iteration 3 `Arm 2` timeouts on `landing_page`, `cards_page`, and `rico_0002` occurred during a temporary remote session disconnect and are excluded from score averages.
 
-## Remaining Open Defect Observed in Iteration 2
+## Summary of Harness Changes by Iteration
 
-- In `landing_page.png`, `cv_0` (`section`, `#1E293B`) currently captures only the top `96px` strip of the dark hero banner, leaving the headline (`elem_2`), subtitle (`elem_3`), and button row (`band_0`) rendered below it on `#F1F5F9` instead of inside the dark `#1E293B` hero section.
-- On `cards_page.png`, CPU `EasyOCR` returned `0` text regions at the current threshold/scale while `band_0` successfully grouped the 3 cards into a horizontal row.
+- **Iteration 2 (`5bb562e`)**: Prevented full-width bands from being classified as `button` (`src/vision/stage2a_cv_refine.py`); added `prune_empty_ghost_text_blocks()` (`src/vision/stage4_containment.py`); prioritized inner `text_block`/leaf elements during OCR assignment (`src/vision/stage3_fusion.py`); kept synthetic `band_*` wrappers transparent (`src/vision/visual_attributes.py`); rendered full-width bands outside `max-w-[content_max_w]`, omitted oversized `gap-[...]` on `justify-between`, and rendered unrepresented container text (`src/codegen/layout_compiler.py`); skipped RAG initialization on `arm == 3` (`run_codegen_pipeline.py`).
+- **Iteration 3 (`29f9c8e`)**: Added `_detect_full_width_bands()` margin-strip scanner and vertical band extension so dark hero banners enclose headline, subtitle, and buttons across text crossings (`src/vision/stage2a_cv_refine.py`). Added generated wireframe sketch fixture `tests/fixtures/sketch_dashboard.png`.
+- **Iteration 4 (`29f9c8e`)**: Fixed double-indented full-width band inner wrappers (`max-w-[{canvas_w}px]` when horizontal padding is present), added `content_max_w` fallback, and clamped oversized literal `gap-[...]` to `120px` (`src/codegen/layout_compiler.py`); filtered degenerate full-page `text_block`s (`>= 0.70 * page_area`) before OCR assignment (`src/vision/stage3_fusion.py`); added low-saturation `adaptiveThreshold` outlined-box detector for sketches (`src/vision/stage2a_cv_refine.py`) and enabled CV refinement for `sketch` modality (`src/vision/pipeline.py`).
+- **Utility (`4c07b17`)**: Saved Playwright `render.png` in every rendered arm directory (`run_codegen_pipeline.py`) and failed fast on remote VLM HTTP timeouts in 1 attempt instead of 3 (`src/vision/stage2a_vlm.py`).
+- **Iteration 5 (`aa04fae`)**: Replaced uniform root `gap-[...]` with exact pairwise `mt-[{mt_px}px]` (`0px` flush `header -> hero` seam, keeping the footer visible) and stacked multi-line `child_text_nodes` (`src/codegen/layout_compiler.py`); added `_detect_ink_border()` for thin dark-ink borders on light backgrounds, prevented `rounded="full"` on full-width bars, and capped/guarded structural container `font_size_px` (`src/vision/visual_attributes.py`).
+
+## Remaining Observations for Future Iterations
+
+- On `sketch_dashboard`, `Save` button text color sampled close to the button background (low contrast) and the 3 checklist items (`Audit layout`, `Check colors`, `Run tests`) were merged on one line by upstream OCR clustering.
+- On `cards_page` and RICO semantic wireframe masks, CPU `EasyOCR` returned `0` text regions (expected for RICO color masks, worth checking threshold/scaling for `cards_page`).
+- Held-out `test` split evaluation remains `Pending`.
