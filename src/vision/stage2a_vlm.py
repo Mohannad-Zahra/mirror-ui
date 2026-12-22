@@ -728,11 +728,20 @@ def infer_elements(
             if parsed_elements is not None:
                 break
         except Exception as err:
+            err_text = str(err)
+            is_timeout = isinstance(err, TimeoutError) or "timed out" in err_text.lower()
+            if is_timeout:
+                return Stage2AResult(
+                    elements=[],
+                    status="failed",
+                    error_message=f"Remote VLM request timed out on attempt {attempt + 1}: {err_text}",
+                    raw_response=raw_response,
+                )
             if attempt == max_retries:
                 return Stage2AResult(
                     elements=[],
                     status="failed",
-                    error_message=f"Inference error after {max_retries} retries: {str(err)}",
+                    error_message=f"Inference error after {max_retries} retries: {err_text}",
                     raw_response=raw_response
                 )
 

@@ -13,6 +13,7 @@ Usage:
 import argparse
 import asyncio
 import json
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -274,6 +275,11 @@ async def run_codegen_async(
             except Exception as exc:
                 print(f"Error: {exc}", file=sys.stderr)
                 return 1
+
+            if screenshot_path.is_file():
+                out_dir_path = Path(output_dir)
+                out_dir_path.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(screenshot_path, out_dir_path / "render.png")
 
         with stage_span("OutputAssemblyAgent", output_dir=str(output_dir)):
             assembly = assemble(
