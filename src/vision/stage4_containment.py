@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from configs.config import CONTAINMENT_THRESHOLD
 from src.common.types import BoundingBox, EnrichedUIElement, StyleHints, UIRNode
-from src.vision.geometry import area, intersection, overlap_ratio
+from src.vision.geometry import area, intersection, iou, overlap_ratio
 
 log = logging.getLogger(__name__)
 
@@ -197,6 +197,47 @@ def resolve_cycles(
     return resolved
 
 
+def prune_empty_ghost_text_blocks(
+    elements: Sequence[EnrichedUIElement],
+    image_size: Tuple[int, int],
+) -> List[EnrichedUIElement]:
+    """Drop empty ``text_block`` elements that heavily overlap a non-``text_block`` element
+    of similar/smaller area, or exceed 10% of the page area with no OCR text attached."""
+    width, height = image_size
+    page_area = float(width * height) if width > 0 and height > 0 else 0.0
+    non_text = [el for el in elements if el.type != "text_block"]
+    non_text_areas = [area(el.bounds) for el in non_text]
+
+    kept: List[EnrichedUIElement] = []
+    for el in elements:
+        is_empty_tb = (
+            el.type == "text_block"
+            and not (el.text and el.text.strip())
+            and not el.child_text_nodes
+        )
+        if not is_empty_tb:
+            kept.append(el)
+            continue
+
+        el_area = area(el.bounds)
+        if page_area > 0.0 and el_area > 0.10 * page_area:
+            log.debug("Stage 4: pruning oversized empty text_block %s (area=%.0f)", el.id, el_area)
+            continue
+
+        overlaps_real = False
+        for other, other_area in zip(non_text, non_text_areas):
+            if other_area <= 1.25 * el_area:
+                if iou(el.bounds, other.bounds) >= 0.60 or overlap_ratio(other.bounds, el.bounds) >= 0.80:
+                    overlaps_real = True
+                    break
+        if overlaps_real:
+            log.debug("Stage 4: pruning empty overlapping ghost text_block %s", el.id)
+            continue
+
+        kept.append(el)
+    return kept
+
+
 def build_containment_tree(
     elements: Sequence[EnrichedUIElement],
     image_size: Tuple[int, int],
@@ -208,6 +249,7 @@ def build_containment_tree(
     If containment produces 0 or >= 2 natural roots, wraps them in a synthetic
     ``container`` root spanning ``image_size`` (width, height).
     """
+    elements = prune_empty_ghost_text_blocks(elements, image_size)
     nodes: Dict[str, UIRNode] = {el.id: UIRNode.from_enriched(el) for el in elements}
     parent_of = find_parents(elements, threshold=threshold)
     if detect_cycles(parent_of):

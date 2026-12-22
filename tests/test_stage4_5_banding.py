@@ -113,3 +113,34 @@ def test_stage5_relaxed_grid_and_column_justify():
     parent = BoundingBox(0, 0, 800, 600)
     col_children = [BoundingBox(0, 0, 800, 60), BoundingBox(0, 560, 800, 40)]
     assert classify_justify(col_children, "column", parent) == "start"
+
+
+def test_empty_overlapping_ghost_text_block_is_pruned_before_banding():
+    # Two side-by-side panels (card + image) plus an empty overlapping ghost text_block
+    # over the image and an oversized empty text_block covering > 10% of the page.
+    elems = [
+        _el("hdr", "header", 0, 0, 1280, 64),
+        _el("signup_card", "card", 40, 200, 520, 200),
+        _el("hero_img", "image", 640, 200, 560, 200),
+        _el("ghost_tb", "text_block", 640, 195, 560, 250),
+        _el("huge_empty_tb", "text_block", 0, 450, 1000, 120),
+        _el("ftr", "footer", 0, 720, 1280, 80),
+    ]
+    root = build_containment_tree(elems, (1280, 800))
+    root = group_horizontal_bands(root)
+
+    all_ids = []
+    stack = [root]
+    while stack:
+        cur = stack.pop()
+        all_ids.append(cur.id)
+        stack.extend(cur.children)
+
+    assert "ghost_tb" not in all_ids
+    assert "huge_empty_tb" not in all_ids
+    assert len(root.children) == 3  # header, band_0 (card + image), footer
+    band = root.children[1]
+    assert band.id.startswith("band_")
+    assert band.direction == "row"
+    assert {c.id for c in band.children} == {"signup_card", "hero_img"}
+

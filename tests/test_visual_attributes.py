@@ -127,3 +127,22 @@ def test_dark_background_empty_ocr_and_grayscale_rgba_inputs():
     ctx_rgba = extract_visual_attributes(rgba, root_rgba)
     assert ctx_rgba["canvas"]["background_hex"] == "#0A141E"
     assert root_rgba.style_hints.background == "#0A141E"
+
+
+def test_band_wrapper_skips_background_border_and_rounded_sampling():
+    img = np.full((300, 600, 3), (248, 250, 252), dtype=np.uint8)
+    # Two bright white cards inside a synthetic band_1 wrapper
+    img[50:150, 20:260] = (255, 255, 255)
+    img[50:150, 300:540] = (255, 255, 255)
+    c1 = _node("card_1", "card", 20, 50, 240, 100)
+    c2 = _node("card_2", "card", 300, 50, 240, 100)
+    band = _node("band_1", "section", 20, 50, 520, 100, children=[c1, c2], direction="grid")
+    root = _node("root", "container", 0, 0, 600, 300, children=[band])
+
+    ctx = extract_visual_attributes(img, root)
+    assert band.style_hints.background is None
+    assert band.style_hints.border is None
+    assert band.style_hints.rounded == "none"
+    assert band.style_hints.shadow == "none"
+    assert ctx["nodes"]["band_1"]["grid_columns"] == 2
+

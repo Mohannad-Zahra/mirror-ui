@@ -240,3 +240,45 @@ def test_landing_page_compiles_and_passes_babel_validation():
     assert outcome.status == STATUS_PASSED, outcome.summary()
     assert "bg-[#f8fafc]" in files["src/App.jsx"]
     assert "text-[#0f172a]" in files["src/App.jsx"]
+
+
+# --- live trace layout regression fixes ------------------------------------
+
+def test_full_width_header_and_footer_stay_outside_max_w_wrapper():
+    tree = {
+        "image_dimensions": {"width": 1280, "height": 800},
+        "root": _node(
+            "root",
+            "container",
+            0, 0, 1280, 800,
+            direction="column",
+            children=[
+                _node("hdr", "header", 0, 0, 1280, 64, direction="row", justify="between", children=[
+                    _node("logo", "image", 20, 16, 80, 32, text="Acme"),
+                    _node("nav_btn", "button", 1120, 16, 120, 32, text="Sign In"),
+                ]),
+                _node("card_a", "card", 100, 120, 1080, 200, text="Card Summary", children=[
+                    _node("card_title", "text_block", 120, 140, 200, 24, text="Heading"),
+                ]),
+                _node("ftr", "footer", 0, 740, 1280, 60, text="Copyright"),
+            ],
+        ),
+    }
+    jsx = compile_uir_to_jsx(tree)["src/App.jsx"]
+    # Header and footer must appear OUTSIDE any max-w-[1080px] wrapper
+    max_w_idx = jsx.index("max-w-[1080px] mx-auto w-full flex flex-col")
+    hdr_idx = jsx.index('<header data-uir-id="hdr"')
+    card_idx = jsx.index('<article data-uir-id="card_a"')
+    ftr_idx = jsx.index('<footer data-uir-id="ftr"')
+    assert hdr_idx < max_w_idx < card_idx < ftr_idx
+
+    # justify-between header must NOT emit a huge gap-[1000px]
+    assert "gap-[1020px]" not in jsx
+    assert "justify-between" in jsx
+
+    # Container node.text not duplicated in descendants must be rendered
+    assert "<span>Card Summary</span>" in jsx
+
+    # Tiny image with brand text renders its text instead of a blank box
+    assert ">Acme<" in jsx
+

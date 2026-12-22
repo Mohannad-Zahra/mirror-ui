@@ -395,10 +395,13 @@ def classify_regions(regions: List[CVRegion], image_size: Tuple[int, int]) -> No
             region.type = "header"
         elif full_width and (b.y + b.h) >= 0.97 * height and b.h <= 0.30 * height:
             region.type = "footer"
+        elif b.w >= 0.85 * width:
+            region.type = "section"
         elif region.descendants >= 2 and not full_width and area_frac <= 0.50:
             region.type = "card"
         elif (
             region.descendants == 0
+            and b.w < 0.50 * width
             and 0.025 * height <= b.h <= 0.13 * height
             and 2.0 <= b.w / max(b.h, 1.0) <= 14.0
             and (sat >= 0.35 or not light)

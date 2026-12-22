@@ -139,7 +139,7 @@ async def run_codegen_async(
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp_dir:
         tmp_path = Path(tmp_dir)
         retrieval_tool: Optional[RAGRetrievalTool] = None
-        if use_rag:
+        if use_rag and arm != 3:
             embedder = get_embedder("hash" if mock_llm else None)
             store = PatternStore(persist_dir=tmp_path / "rag_store", embedder=embedder)
             store.build(reset=True)

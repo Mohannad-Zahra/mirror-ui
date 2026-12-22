@@ -128,3 +128,27 @@ def test_refine_detects_outlined_box_and_input_relabel():
     assert report.relabeled >= 1
     assert matched.style_hints.background is not None
 
+
+def test_full_width_non_header_non_footer_band_classified_as_section():
+    from src.vision.stage2a_cv_refine import CVRegion, classify_regions
+
+    # Dark full-width hero banner in the middle of the page (not top header, not bottom footer)
+    hero = CVRegion(bounds=BoundingBox(0, 80, 1280, 100), color=(15, 23, 42))
+    # Slightly narrower 88% wide dark banner
+    sub_band = CVRegion(bounds=BoundingBox(76, 260, 1128, 60), color=(37, 99, 235))
+    # Normal narrow blue button
+    btn = CVRegion(bounds=BoundingBox(100, 400, 180, 44), color=(37, 99, 235))
+    # Header and footer stay header / footer
+    hdr = CVRegion(bounds=BoundingBox(0, 0, 1280, 64), color=(255, 255, 255))
+    ftr = CVRegion(bounds=BoundingBox(0, 740, 1280, 60), color=(15, 23, 42))
+
+    regions = [hero, sub_band, btn, hdr, ftr]
+    classify_regions(regions, (1280, 800))
+
+    assert hero.type == "section"
+    assert sub_band.type == "section"
+    assert btn.type == "button"
+    assert hdr.type == "header"
+    assert ftr.type == "footer"
+
+

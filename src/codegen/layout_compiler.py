@@ -448,7 +448,8 @@ def _layout_classes(node: Mapping[str, Any], geo: Mapping[str, Any], vnode: Mapp
     gap_x = int(geo.get("gap_x_px") or 0)
     gap_y = int(geo.get("gap_y_px") or 0)
     if direction == "row" and gap_x > 0:
-        classes.append(f"gap-[{gap_x}px]")
+        if not (justify == "between" and gap_x > 120):
+            classes.append(f"gap-[{gap_x}px]")
     elif direction == "grid":
         if gap_x > 0 and gap_y > 0 and gap_x != gap_y:
             classes.append(f"gap-x-[{gap_x}px] gap-y-[{gap_y}px]")
@@ -526,6 +527,21 @@ def _node_text_content(node: Mapping[str, Any]) -> str:
     ctns = node.get("child_text_nodes") or []
     parts = [str(c.get("text")).strip() for c in ctns if isinstance(c, Mapping) and str(c.get("text") or "").strip()]
     return " ".join(parts)
+
+
+def _descendants_contain_text(children: Sequence[Mapping[str, Any]], target_text: str) -> bool:
+    """Return True if ``target_text`` already appears in any descendant's text or child_text_nodes."""
+    needle = " ".join((target_text or "").split()).lower()
+    if not needle:
+        return True
+    stack = list(children)
+    while stack:
+        cur = stack.pop()
+        cur_text = " ".join(_node_text_content(cur).split()).lower()
+        if needle in cur_text:
+            return True
+        stack.extend(_children_of(cur))
+    return False
 
 
 # ---------------------------------------------------------------------------
@@ -637,6 +653,15 @@ def _render_node(
         h = int(geo.get("h") or 0)
         hints = node.get("style_hints") or {}
         bg = _clean_hex(hints.get("background")) or "#e5e7eb"
+        if w < 120 and h < 48 and text_raw:
+            tag = safe_patch_tag or "div"
+            cls = _dedupe_classes(
+                base_width_cls
+                + ["inline-flex items-center justify-center font-medium"]
+                + style_cls
+                + extra_classes
+            )
+            return f'{pad}<{tag} {id_attr}{aria_attr} className="{cls}">{text_esc}</{tag}>'
         img_cls = list(base_width_cls)
         if w > 0 and h > 0:
             img_cls.append(f"aspect-[{w}/{h}]")
@@ -737,9 +762,59 @@ def _render_node(
     role_attr = ' role="dialog" aria-modal="true"' if ntype == "modal" and tag == "div" else ""
 
     if is_band:
+        has_full_width_child = bool(children) and any(
+            bool((nodes_geo.get(str(c.get("id") or "")) or {}).get("is_full_width"))
+            for c in children
+        )
+        if has_full_width_child:
+            outer_cls = _dedupe_classes(base_width_cls + layout_cls + style_cls + extra_classes)
+            gap_y = int(geo.get("gap_y_px") or 0)
+            parts: List[str] = []
+            if text_raw and not _descendants_contain_text(children, text_raw):
+                parts.append(f'{pad}  <span className="max-w-[{content_max_w}px] mx-auto w-full">{text_esc}</span>')
+            run: List[Mapping[str, Any]] = []
+
+            def _flush_run(items: List[Mapping[str, Any]]) -> None:
+                if not items:
+                    return
+                group_cls = ["max-w-[" + str(content_max_w) + "px]", "mx-auto", "w-full", "flex", "flex-col"]
+                if gap_y > 0:
+                    group_cls.append(f"gap-[{gap_y}px]")
+                rendered_group = "\n".join(
+                    _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 4)
+                    for c in items
+                )
+                parts.append(
+                    f'{pad}  <div className="{" ".join(group_cls)}">\n'
+                    f'{rendered_group}\n'
+                    f'{pad}  </div>'
+                )
+
+            for c in children:
+                cid = str(c.get("id") or "")
+                c_is_full = bool((nodes_geo.get(cid) or {}).get("is_full_width"))
+                if c_is_full:
+                    _flush_run(run)
+                    run = []
+                    parts.append(
+                        _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 2)
+                    )
+                else:
+                    run.append(c)
+            _flush_run(run)
+            inner_block = "\n".join(parts)
+            return (
+                f'{pad}<{tag} {id_attr}{aria_attr}{role_attr} className="{outer_cls}">\n'
+                f'{inner_block}\n'
+                f'{pad}</{tag}>'
+            )
+
         outer_cls = _dedupe_classes(base_width_cls + style_cls + extra_classes)
         inner_cls = _dedupe_classes([f"max-w-[{content_max_w}px]", "mx-auto", "w-full"] + layout_cls + pad_cls)
         if children:
+            extra_text_line = ""
+            if text_raw and not _descendants_contain_text(children, text_raw):
+                extra_text_line = f'{pad}    <span>{text_esc}</span>\n'
             rendered_children = "\n".join(
                 _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 4)
                 for c in children
@@ -747,7 +822,7 @@ def _render_node(
             return (
                 f'{pad}<{tag} {id_attr}{aria_attr}{role_attr} className="{outer_cls}">\n'
                 f'{pad}  <div className="{inner_cls}">\n'
-                f'{rendered_children}\n'
+                f'{extra_text_line}{rendered_children}\n'
                 f'{pad}  </div>\n'
                 f'{pad}</{tag}>'
             )
@@ -756,11 +831,14 @@ def _render_node(
 
     cls = _dedupe_classes(base_width_cls + layout_cls + pad_cls + style_cls + extra_classes)
     if children:
+        extra_text_line = ""
+        if text_raw and not _descendants_contain_text(children, text_raw):
+            extra_text_line = f'{pad}  <span>{text_esc}</span>\n'
         rendered_children = "\n".join(
             _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 2)
             for c in children
         )
-        return f'{pad}<{tag} {id_attr}{aria_attr}{role_attr} className="{cls}">\n{rendered_children}\n{pad}</{tag}>'
+        return f'{pad}<{tag} {id_attr}{aria_attr}{role_attr} className="{cls}">\n{extra_text_line}{rendered_children}\n{pad}</{tag}>'
 
     if ntype == "table":
         return f'{pad}<table {id_attr}{aria_attr} className="{cls}"><tbody><tr><td>{text_esc}</td></tr></tbody></table>'

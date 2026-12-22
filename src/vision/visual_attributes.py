@@ -509,6 +509,22 @@ def extract_visual_attributes(rgb_image: np.ndarray, uir_root: UIRNode) -> Dict[
     stack: List[UIRNode] = [uir_root]
     while stack:
         node = stack.pop()
+        if node.id.startswith("band_"):
+            node.style_hints.background = None
+            node.style_hints.border = None
+            node.style_hints.rounded = "none"
+            node.style_hints.shadow = "none"
+            nodes_ctx[node.id] = {
+                "text_color": None,
+                "font_size_px": None,
+                "font_weight": None,
+                "text_align": None,
+                "grid_columns": _estimate_grid_columns(node),
+            }
+            for child in reversed(node.children):
+                stack.append(child)
+            continue
+
         box = _clamp_box(node.bounds, img_w, img_h)
         sampled_bg = _sample_node_background(rgb, box, node)
         exterior = _sample_exterior_color(rgb, box, canvas_bg_rgb)

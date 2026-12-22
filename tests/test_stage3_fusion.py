@@ -139,3 +139,16 @@ def test_run_stage3_integration_3_elements_5_regions():
     assert blocks[0].type == "text_block"
     assert blocks[0].text == "Copyright"
     assert blocks[0].id == "text_0"
+
+
+def test_ocr_prefers_inner_text_block_over_outer_container_even_with_lower_overlap():
+    card = _el("card_0", "card", 0, 0, 260, 120)
+    # Inner text_block covers 88% of the OCR box (outside the 0.05 margin vs card's 1.0)
+    tb = _el("tb_0", "text_block", 24, 24, 88, 28)
+    txt = _tr("Users", 20, 24, 100, 28)
+
+    enriched, orphans = fuse_elements([card, tb], [txt])
+    assert orphans == []
+    assert enriched[0].text is None
+    assert enriched[1].text == "Users"
+

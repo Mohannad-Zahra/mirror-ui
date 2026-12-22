@@ -28,6 +28,19 @@ from src.vision.geometry import area, center, overlap_ratio
 
 log = logging.getLogger(__name__)
 
+STRUCTURAL_CONTAINER_TYPES = frozenset({
+    "card",
+    "header",
+    "footer",
+    "section",
+    "container",
+    "navbar",
+    "sidebar",
+    "modal",
+    "form",
+    "list",
+})
+
 
 def overlap_matrix(
     elements: Sequence[UIElement],
@@ -83,9 +96,19 @@ def assign_regions(
         if len(candidates) == 1:
             chosen = candidates[0]
         else:
-            best_score = max(scores[i] for i in candidates)
+            text_block_cands = [i for i in candidates if elements[i].type == "text_block"]
+            non_container_cands = [
+                i for i in candidates if elements[i].type not in STRUCTURAL_CONTAINER_TYPES
+            ]
+            if text_block_cands:
+                pool = text_block_cands
+            elif non_container_cands:
+                pool = non_container_cands
+            else:
+                pool = candidates
+            best_score = max(scores[i] for i in pool)
             near_best = [
-                i for i in candidates if (best_score - scores[i]) <= ambiguity_margin
+                i for i in pool if (best_score - scores[i]) <= ambiguity_margin
             ]
             # Prefer smallest containing element; break ties by lower index.
             chosen = min(near_best, key=lambda i: (elem_areas[i], i))
