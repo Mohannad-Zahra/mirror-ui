@@ -360,7 +360,8 @@ def compute_node_geometry(ui_tree: Mapping[str, Any]) -> Dict[str, Any]:
         for child in reversed(children):
             stack.append(child)
 
-    content_max_w = max(non_full_widths) if non_full_widths else canvas_w
+    max_non_full = max(non_full_widths) if non_full_widths else 0
+    content_max_w = max_non_full if max_non_full >= 0.50 * canvas_w else canvas_w
     return {
         "canvas": {
             "w": canvas_w,
@@ -449,14 +450,14 @@ def _layout_classes(node: Mapping[str, Any], geo: Mapping[str, Any], vnode: Mapp
     gap_y = int(geo.get("gap_y_px") or 0)
     if direction == "row" and gap_x > 0:
         if not (justify == "between" and gap_x > 120):
-            classes.append(f"gap-[{gap_x}px]")
+            classes.append(f"gap-[{min(gap_x, 120)}px]")
     elif direction == "grid":
         if gap_x > 0 and gap_y > 0 and gap_x != gap_y:
-            classes.append(f"gap-x-[{gap_x}px] gap-y-[{gap_y}px]")
+            classes.append(f"gap-x-[{min(gap_x, 120)}px] gap-y-[{min(gap_y, 120)}px]")
         elif max(gap_x, gap_y) > 0:
-            classes.append(f"gap-[{max(gap_x, gap_y)}px]")
+            classes.append(f"gap-[{min(max(gap_x, gap_y), 120)}px]")
     elif gap_y > 0:
-        classes.append(f"gap-[{gap_y}px]")
+        classes.append(f"gap-[{min(gap_y, 120)}px]")
     else:
         gap_tok = _GAP_MAP.get(str(node.get("gap") or "").lower(), "")
         if gap_tok and gap_tok != "gap-0":
@@ -556,6 +557,7 @@ def _render_node(
     patches: Optional[Mapping[str, Mapping[str, Any]]],
     used_icons: Set[str],
     indent: int = 2,
+    canvas_w: int = DEFAULT_CANVAS_W,
 ) -> str:
     pad = " " * indent
     nid = str(node.get("id") or "node")
@@ -708,7 +710,7 @@ def _render_node(
         )
         if children:
             inner = "\n".join(
-                _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 2)
+                _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 2, canvas_w=canvas_w)
                 for c in children
             )
             return f'{pad}<{tag} {id_attr}{aria_attr}{btn_type} className="{cls}">\n{inner}\n{pad}</{tag}>'
@@ -720,7 +722,7 @@ def _render_node(
         cls = _dedupe_classes(["inline-flex items-center hover:underline"] + style_cls + extra_classes)
         if children:
             inner = "\n".join(
-                _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 2)
+                _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 2, canvas_w=canvas_w)
                 for c in children
             )
             return f'{pad}<{tag} {id_attr}{aria_attr}{href} className="{cls}">\n{inner}\n{pad}</{tag}>'
@@ -779,9 +781,9 @@ def _render_node(
                     return
                 group_cls = ["max-w-[" + str(content_max_w) + "px]", "mx-auto", "w-full", "flex", "flex-col"]
                 if gap_y > 0:
-                    group_cls.append(f"gap-[{gap_y}px]")
+                    group_cls.append(f"gap-[{min(gap_y, 120)}px]")
                 rendered_group = "\n".join(
-                    _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 4)
+                    _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 4, canvas_w=canvas_w)
                     for c in items
                 )
                 parts.append(
@@ -797,7 +799,7 @@ def _render_node(
                     _flush_run(run)
                     run = []
                     parts.append(
-                        _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 2)
+                        _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 2, canvas_w=canvas_w)
                     )
                 else:
                     run.append(c)
@@ -810,13 +812,15 @@ def _render_node(
             )
 
         outer_cls = _dedupe_classes(base_width_cls + style_cls + extra_classes)
-        inner_cls = _dedupe_classes([f"max-w-[{content_max_w}px]", "mx-auto", "w-full"] + layout_cls + pad_cls)
+        has_h_pad = any(c.startswith(("px-[", "pl-[", "pr-[")) for c in pad_cls)
+        inner_max_w = canvas_w if has_h_pad else content_max_w
+        inner_cls = _dedupe_classes([f"max-w-[{inner_max_w}px]", "mx-auto", "w-full"] + layout_cls + pad_cls)
         if children:
             extra_text_line = ""
             if text_raw and not _descendants_contain_text(children, text_raw):
                 extra_text_line = f'{pad}    <span>{text_esc}</span>\n'
             rendered_children = "\n".join(
-                _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 4)
+                _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 4, canvas_w=canvas_w)
                 for c in children
             )
             return (
@@ -835,7 +839,7 @@ def _render_node(
         if text_raw and not _descendants_contain_text(children, text_raw):
             extra_text_line = f'{pad}  <span>{text_esc}</span>\n'
         rendered_children = "\n".join(
-            _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 2)
+            _render_node(c, nodes_geo, content_max_w, visual_context, patches, used_icons, indent + 2, canvas_w=canvas_w)
             for c in children
         )
         return f'{pad}<{tag} {id_attr}{aria_attr}{role_attr} className="{cls}">\n{extra_text_line}{rendered_children}\n{pad}</{tag}>'
@@ -863,7 +867,7 @@ def compile_uir_to_jsx(
     canvas_bg = _clean_hex(((visual_context or {}).get("canvas") or {}).get("background_hex"))
 
     used_icons: Set[str] = set()
-    body = _render_node(root, nodes_geo, content_max_w, visual_context, patches, used_icons, indent=6)
+    body = _render_node(root, nodes_geo, content_max_w, visual_context, patches, used_icons, indent=6, canvas_w=canvas_w)
 
     imports = ['import React from "react";']
     if used_icons:
@@ -904,14 +908,16 @@ def compile_single_node_jsx(
     name = _sanitize_ident(component_name or node.get("component_name") or node.get("type") or "Component")
     if geometry and isinstance(geometry.get("nodes"), Mapping):
         nodes_geo = geometry["nodes"]
+        canvas_w = int((geometry.get("canvas") or {}).get("w") or DEFAULT_CANVAS_W)
         content_max_w = int((geometry.get("canvas") or {}).get("content_max_w") or DEFAULT_CANVAS_W)
     else:
         geom = compute_node_geometry(node)
         nodes_geo = geom["nodes"]
+        canvas_w = int(geom["canvas"]["w"])
         content_max_w = int(geom["canvas"]["content_max_w"])
 
     used_icons: Set[str] = set()
-    body = _render_node(node, nodes_geo, content_max_w, visual_context, None, used_icons, indent=4)
+    body = _render_node(node, nodes_geo, content_max_w, visual_context, None, used_icons, indent=4, canvas_w=canvas_w)
 
     imports = ['import React from "react";']
     if used_icons:

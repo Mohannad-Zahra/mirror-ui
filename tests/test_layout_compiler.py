@@ -282,3 +282,70 @@ def test_full_width_header_and_footer_stay_outside_max_w_wrapper():
     # Tiny image with brand text renders its text instead of a blank box
     assert ">Acme<" in jsx
 
+
+def test_full_width_band_with_horizontal_padding_uses_canvas_max_w_no_double_indent():
+    tree = {
+        "image_dimensions": {"width": 1280, "height": 800},
+        "root": _node(
+            "root",
+            "container",
+            0, 0, 1280, 800,
+            direction="column",
+            children=[
+                _node("hdr", "header", 0, 0, 1280, 72, direction="row", children=[
+                    _node("brand", "text_block", 80, 20, 160, 32, text="MirrorUI"),
+                    _node("cta", "button", 1040, 16, 160, 40, text="Launch"),
+                ]),
+                _node("body_card", "card", 160, 120, 960, 200, text="Content"),
+            ],
+        ),
+    }
+    jsx = compile_uir_to_jsx(tree)["src/App.jsx"]
+    hdr_block = jsx.split('<header data-uir-id="hdr"', 1)[1].split("</header>", 1)[0]
+    assert "max-w-[1280px] mx-auto w-full" in hdr_block
+    assert "px-[80px]" in hdr_block
+    assert "max-w-[960px]" not in hdr_block
+
+
+def test_content_max_w_falls_back_when_only_narrow_elements_exist():
+    tree = {
+        "image_dimensions": {"width": 1344, "height": 756},
+        "root": _node(
+            "root",
+            "container",
+            0, 0, 1344, 756,
+            children=[
+                _node("search", "input", 40, 20, 276, 40, text="Search..."),
+                _node("save", "button", 900, 20, 120, 40, text="Save"),
+            ],
+        ),
+    }
+    geom = compute_node_geometry(tree)
+    assert geom["canvas"]["content_max_w"] == 1344
+
+
+def test_large_gap_is_clamped_to_120px():
+    tree = {
+        "image_dimensions": {"width": 1280, "height": 800},
+        "root": _node(
+            "root",
+            "container",
+            0, 0, 1280, 800,
+            direction="column",
+            children=[
+                _node("row_sparse", "container", 0, 0, 1280, 60, direction="row", justify="start", children=[
+                    _node("left", "button", 20, 10, 120, 40, text="Left"),
+                    _node("right", "button", 706, 10, 120, 40, text="Right"),
+                ]),
+                _node("row_between", "container", 0, 80, 1280, 60, direction="row", justify="between", children=[
+                    _node("b_left", "button", 20, 90, 120, 40, text="Start"),
+                    _node("b_right", "button", 706, 90, 120, 40, text="End"),
+                ]),
+            ],
+        ),
+    }
+    jsx = compile_uir_to_jsx(tree)["src/App.jsx"]
+    assert "gap-[566px]" not in jsx
+    assert "gap-[120px]" in jsx
+
+

@@ -72,6 +72,11 @@ STRUCTURAL_TYPES = frozenset({"card", "header", "footer", "button", "input"})
 _OUTLINED_FILL_MIN = 0.85
 _OUTLINED_BORDER_DIST = 18.0
 _NUM_BG_BANDS = 5
+_SKETCH_SAT_MAX = 0.08
+_SKETCH_RECT_FILL_MIN = 0.78
+_SKETCH_MIN_W_FRAC = 0.12
+_SKETCH_MIN_H_FRAC = 0.06
+_SKETCH_MAX_AREA_FRAC = 0.85
 
 
 @dataclass
@@ -107,6 +112,26 @@ def _hex(color: Tuple[int, int, int]) -> str:
     return "#{:02X}{:02X}{:02X}".format(*color)
 
 
+def _parse_hex(value: Optional[str]) -> Optional[Tuple[int, int, int]]:
+    if not value or not isinstance(value, str):
+        return None
+    s = value.strip().lstrip("#")
+    if len(s) != 6:
+        return None
+    try:
+        return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+    except ValueError:
+        return None
+
+
+def _same_color(
+    a: Tuple[int, int, int],
+    b: Tuple[int, int, int],
+    tol: int = COLOR_BIN * 2,
+) -> bool:
+    return max(abs(a[0] - b[0]), abs(a[1] - b[1]), abs(a[2] - b[2])) <= tol
+
+
 def _saturation(color: Tuple[int, int, int]) -> float:
     r, g, b = (c / 255.0 for c in color)
     return colorsys.rgb_to_hsv(r, g, b)[1]
@@ -115,6 +140,95 @@ def _saturation(color: Tuple[int, int, int]) -> float:
 def _luminance(color: Tuple[int, int, int]) -> float:
     r, g, b = (c / 255.0 for c in color)
     return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _detect_full_width_bands(
+    rgb: np.ndarray,
+    page_bg_value: Optional[int] = None,
+) -> List[CVRegion]:
+    """Detect full-width flat-colour horizontal bands from left/right margin strips.
+
+    Scanning both margins row-by-row avoids clipping a hero or banner that crosses
+    a fixed background-estimation band boundary and ignores foreground text or
+    buttons placed inside the band.
+    """
+    height, width = rgb.shape[:2]
+    if height < 40 or width < 8:
+        return []
+
+    strip_w = max(4, int(0.025 * width))
+    strip_w = min(strip_w, width // 2)
+    min_h = max(40, int(0.08 * height))
+    max_h = int(0.70 * height)
+
+    binned = (rgb // COLOR_BIN).astype(np.int32)
+    packed = (binned[..., 0] << 16) | (binned[..., 1] << 8) | binned[..., 2]
+    left_strips = packed[:, :strip_w]
+    right_strips = packed[:, width - strip_w:]
+
+    if page_bg_value is None:
+        margins = np.concatenate([left_strips.ravel(), right_strips.ravel()])
+        vals, cnts = np.unique(margins, return_counts=True)
+        page_bg_value = int(vals[int(np.argmax(cnts))])
+
+    row_vals = np.full(height, -1, dtype=np.int32)
+    min_match = max(1, int(np.ceil(0.90 * strip_w)))
+    for y in range(height):
+        ls = left_strips[y]
+        rs = right_strips[y]
+        candidate = int(ls[0])
+        if np.all(ls == candidate) and np.all(rs == candidate):
+            row_vals[y] = candidate
+            continue
+        l_vals, l_cnts = np.unique(ls, return_counts=True)
+        l_idx = int(np.argmax(l_cnts))
+        if int(l_cnts[l_idx]) < min_match:
+            continue
+        l_mode = int(l_vals[l_idx])
+        if int(np.count_nonzero(rs == l_mode)) >= min_match:
+            row_vals[y] = l_mode
+
+    bands: List[CVRegion] = []
+    y = 0
+    while y < height:
+        val = int(row_vals[y])
+        if val == -1 or val == page_bg_value:
+            y += 1
+            continue
+        y_start = y
+        while y < height and int(row_vals[y]) == val:
+            y += 1
+        y_end = y
+        h = y_end - y_start
+        if h < min_h or h > max_h:
+            continue
+
+        margin_rgb = np.concatenate(
+            [rgb[y_start:y_end, :strip_w], rgb[y_start:y_end, width - strip_w:]],
+            axis=1,
+        )
+        med = np.median(margin_rgb.reshape(-1, 3), axis=0)
+        color = (
+            int(round(float(med[0]))),
+            int(round(float(med[1]))),
+            int(round(float(med[2]))),
+        )
+
+        if y_start <= 0.03 * height and h <= 0.20 * height:
+            region_type = "header"
+        elif y_end >= 0.97 * height and h <= 0.30 * height:
+            region_type = "footer"
+        else:
+            region_type = "section"
+
+        bands.append(
+            CVRegion(
+                bounds=BoundingBox(0.0, float(y_start), float(width), float(h)),
+                color=color,
+                type=region_type,
+            )
+        )
+    return bands
 
 
 def _estimate_band_backgrounds(packed: np.ndarray) -> List[int]:
@@ -205,6 +319,75 @@ def _propose_outlined_regions(
             continue
 
         color = (int(round(float(med_rgb[0]))), int(round(float(med_rgb[1]))), int(round(float(med_rgb[2]))))
+        proposed.append(CVRegion(bounds=bounds, color=color))
+    return proposed
+
+
+def _propose_sketch_outlined_regions(
+    rgb: np.ndarray,
+    existing: Sequence[CVRegion],
+) -> List[CVRegion]:
+    """Detect outlined boxes in low-saturation sketches/wireframes via adaptive threshold."""
+    if not HAS_OPENCV:  # pragma: no cover
+        return []
+    height, width = rgb.shape[:2]
+    if width < 16 or height < 16:
+        return []
+    hsv = cv2.cvtColor(rgb, cv2.COLOR_RGB2HSV)
+    mean_sat = float(np.mean(hsv[..., 1])) / 255.0
+    if mean_sat >= _SKETCH_SAT_MAX:
+        return []
+
+    page_area = float(width * height)
+    min_w = _SKETCH_MIN_W_FRAC * width
+    min_h = _SKETCH_MIN_H_FRAC * height
+    max_area = _SKETCH_MAX_AREA_FRAC * page_area
+
+    gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+    binary = cv2.adaptiveThreshold(
+        gray,
+        255,
+        cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        cv2.THRESH_BINARY_INV,
+        15,
+        8,
+    )
+    kernel = np.ones((3, 3), dtype=np.uint8)
+    closed = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel, iterations=1)
+    contours, hierarchy = cv2.findContours(closed, cv2.RETR_TREE, cv2.CHAIN_APPROX_SIMPLE)
+    if hierarchy is None:
+        return []
+
+    candidates: List[Tuple[float, BoundingBox]] = []
+    for contour in contours:
+        x, y, w, h = cv2.boundingRect(contour)
+        box_area = float(w * h)
+        if w < min_w or h < min_h or box_area >= max_area or box_area <= 0.0:
+            continue
+        if cv2.contourArea(contour) / box_area < _SKETCH_RECT_FILL_MIN:
+            continue
+        candidates.append((box_area, BoundingBox(float(x), float(y), float(w), float(h))))
+
+    # Largest first so the outer contour wins over its inner hole contour at DEDUP_IOU.
+    candidates.sort(key=lambda item: -item[0])
+
+    proposed: List[CVRegion] = []
+    for _, bounds in candidates:
+        if any(iou(bounds, other.bounds) >= DEDUP_IOU for other in existing):
+            continue
+        if any(iou(bounds, other.bounds) >= DEDUP_IOU for other in proposed):
+            continue
+        x, y, w, h = int(bounds.x), int(bounds.y), int(bounds.w), int(bounds.h)
+        pad = 2 if min(w, h) >= 12 else 1
+        inner = rgb[y + pad:y + h - pad, x + pad:x + w - pad]
+        if inner.size == 0:
+            continue
+        med_rgb = np.median(inner.reshape(-1, 3), axis=0)
+        color = (
+            int(round(float(med_rgb[0]))),
+            int(round(float(med_rgb[1]))),
+            int(round(float(med_rgb[2]))),
+        )
         proposed.append(CVRegion(bounds=bounds, color=color))
     return proposed
 
@@ -358,6 +541,29 @@ def propose_regions(rgb: np.ndarray) -> List[CVRegion]:
     # Outlined-box contour pass for bordered light/white cards and inputs.
     found.extend(_propose_outlined_regions(rgb, found))
 
+    # Low-saturation sketch/wireframe outlined-box recovery pass.
+    found.extend(_propose_sketch_outlined_regions(rgb, found))
+
+    # Full-width horizontal band pass from left/right margin strips.
+    full_width_bands = _detect_full_width_bands(rgb)
+    if full_width_bands:
+        filtered: List[CVRegion] = []
+        for region in found:
+            superseded = False
+            if region.bounds.w >= 0.85 * width:
+                for band in full_width_bands:
+                    if (
+                        _same_color(region.color, band.color)
+                        and overlap_ratio(region.bounds, band.bounds) >= 0.80
+                        and area(band.bounds) >= area(region.bounds)
+                    ):
+                        superseded = True
+                        break
+            if not superseded:
+                filtered.append(region)
+        found = filtered
+        found.extend(full_width_bands)
+
     # Largest first; a card's border ring and its white interior propose nearly the same box -
     # keep the outer one.
     found.sort(key=lambda r: -area(r.bounds))
@@ -456,12 +662,17 @@ def refine_elements(
                 regions.append(r)
 
     classify_regions(regions, (width, height))
+    full_width_sections = [
+        r for r in regions
+        if r.type == "section" and r.bounds.w >= 0.95 * width and r.bounds.x <= 1.0
+    ]
     report = RefineReport(regions_proposed=len(regions))
 
     used: set = set()
     refined: List[UIElement] = []
     for element in elements:
         current = element
+        already_snapped = False
         if element.type != "text_block" and regions:
             scores = [iou(element.bounds, r.bounds) for r in regions]
             best = int(np.argmax(scores))
@@ -478,6 +689,7 @@ def refine_elements(
                     )
                 if not _close(element.bounds, region.bounds):
                     report.snapped += 1
+                    already_snapped = True
                 # Backfill style_hints.background only when None or empty.
                 new_style = element.style_hints
                 if not new_style.background:
@@ -493,6 +705,56 @@ def refine_elements(
                     bounds=BoundingBox(**region.bounds.__dict__),
                     style_hints=new_style,
                 )
+
+        # Extend clipped full-width section/container elements to the full
+        # contiguous margin band of the same colour so foreground text and
+        # buttons remain enclosed by Stage 4.
+        if (
+            current.type in ("section", "container")
+            and current.bounds.w >= 0.85 * width
+            and full_width_sections
+        ):
+            elem_bg = _parse_hex(current.style_hints.background)
+            cy0 = current.bounds.y
+            cy1 = current.bounds.y + current.bounds.h
+            for band in full_width_sections:
+                by0 = band.bounds.y
+                by1 = band.bounds.y + band.bounds.h
+                v_overlap = min(cy1, by1) - max(cy0, by0)
+                if v_overlap <= 0:
+                    continue
+                if elem_bg is not None:
+                    color_match = _same_color(elem_bg, band.color)
+                else:
+                    color_match = v_overlap >= 0.50 * max(current.bounds.h, 1.0)
+                if not color_match:
+                    continue
+                nx0 = min(current.bounds.x, band.bounds.x)
+                ny0 = min(cy0, by0)
+                nx1 = max(current.bounds.x + current.bounds.w, band.bounds.x + band.bounds.w)
+                ny1 = max(cy1, by1)
+                extended = BoundingBox(nx0, ny0, nx1 - nx0, ny1 - ny0)
+                if not _close(current.bounds, extended):
+                    if not already_snapped:
+                        report.snapped += 1
+                        already_snapped = True
+                    new_style = current.style_hints
+                    if not new_style.background:
+                        new_style = StyleHints(
+                            background=_hex(band.color),
+                            border=new_style.border,
+                            rounded=new_style.rounded,
+                            shadow=new_style.shadow,
+                        )
+                    current = UIElement(
+                        id=current.id,
+                        type=current.type,
+                        bounds=extended,
+                        style_hints=new_style,
+                    )
+                    cy0, cy1 = ny0, ny1
+                used.add(band.id)
+
         refined.append(current)
 
     for region in regions:

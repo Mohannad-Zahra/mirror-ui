@@ -152,3 +152,119 @@ def test_full_width_non_header_non_footer_band_classified_as_section():
     assert ftr.type == "footer"
 
 
+def test_full_width_hero_band_recovers_full_height_across_text_and_buttons():
+    from src.vision.stage2a_cv_refine import _detect_full_width_bands
+
+    width, height = 1280, 800
+    rgb = np.full((height, width, 3), (241, 245, 249), dtype=np.uint8)
+    # Full-width dark hero band spanning y=64..320 (crosses the 160px band boundary)
+    hero_y0, hero_y1 = 64, 320
+    rgb[hero_y0:hero_y1, :] = (30, 41, 59)
+    # Horizontal white headline bar crossing most of the hero width
+    headline_box = BoundingBox(80, 120, 1120, 48)
+    rgb[120:168, 80:1200] = (255, 255, 255)
+    # Two colored buttons inside the lower half of the hero band
+    btn1_box = BoundingBox(80, 230, 180, 48)
+    btn2_box = BoundingBox(280, 230, 180, 48)
+    rgb[230:278, 80:260] = (37, 99, 235)
+    rgb[230:278, 280:460] = (22, 163, 74)
+
+    bands = _detect_full_width_bands(rgb)
+    section_bands = [b for b in bands if b.type == "section"]
+    assert len(section_bands) == 1
+    hb = section_bands[0].bounds
+    assert hb.x == 0.0
+    assert hb.y == float(hero_y0)
+    assert hb.w == float(width)
+    assert hb.h == float(hero_y1 - hero_y0)
+
+    # Full refine_elements with no VLM boxes recovers the full-height hero section
+    refined, _ = refine_elements([], rgb)
+    hero_elems = [
+        e for e in refined
+        if e.type == "section" and e.bounds.w >= 0.95 * width
+    ]
+    assert len(hero_elems) == 1
+    eh = hero_elems[0].bounds
+    assert eh.y <= hero_y0
+    assert eh.y + eh.h >= hero_y1
+    for inner in (headline_box, btn1_box, btn2_box):
+        assert inner.y >= eh.y
+        assert inner.y + inner.h <= eh.y + eh.h
+        assert inner.x >= eh.x
+        assert inner.x + inner.w <= eh.x + eh.w
+
+    # Existing clipped VLM section of the same color is extended to full band height
+    clipped = UIElement(
+        id="vlm_hero",
+        type="section",
+        bounds=BoundingBox(0, hero_y0, width, 96),
+        style_hints=StyleHints(background="#1E293B"),
+    )
+    refined_ext, report_ext = refine_elements([clipped], rgb)
+    ext_hero = [e for e in refined_ext if e.id == "vlm_hero"]
+    assert len(ext_hero) == 1
+    assert ext_hero[0].bounds.y == float(hero_y0)
+    assert ext_hero[0].bounds.h == float(hero_y1 - hero_y0)
+    assert report_ext.snapped >= 1
+    # No duplicate full-width section emitted alongside the extended element
+    dup_sections = [
+        e for e in refined_ext
+        if e.type == "section" and e.bounds.w >= 0.95 * width
+    ]
+    assert len(dup_sections) == 1
+
+
+def test_sketch_input_cv_refine_safe_and_bounded():
+    from src.vision.stage2a_cv_refine import MAX_ADDED
+    from tests.test_modality_detection import make_sketch_photo
+
+    rgb = np.asarray(make_sketch_photo().convert("RGB"), dtype=np.uint8)
+    refined, report = refine_elements([], rgb)
+    assert report.added <= MAX_ADDED
+    assert len(refined) <= MAX_ADDED
+
+
+def test_sketch_wavy_rectangles_are_recovered():
+    import cv2
+    from src.vision.stage2a_cv_refine import MAX_ADDED
+
+    h, w = 600, 1000
+    rgb = np.full((h, w, 3), 252, dtype=np.uint8)
+    rng = np.random.default_rng(7)
+
+    expected_boxes = [
+        BoundingBox(60, 80, 260, 140),   # summary card 1
+        BoundingBox(370, 80, 260, 140),  # summary card 2
+        BoundingBox(680, 80, 260, 140),  # summary card 3
+        BoundingBox(60, 270, 880, 250),  # checklist panel
+    ]
+
+    def _draw_wavy_rect(canvas: np.ndarray, box: BoundingBox) -> None:
+        x0, y0 = int(box.x), int(box.y)
+        x1, y1 = int(box.x + box.w), int(box.y + box.h)
+        pts = []
+        for x in range(x0, x1 + 1, 12):
+            pts.append([x, y0 + int(rng.integers(-2, 3))])
+        for y in range(y0, y1 + 1, 12):
+            pts.append([x1 + int(rng.integers(-2, 3)), y])
+        for x in range(x1, x0 - 1, -12):
+            pts.append([x, y1 + int(rng.integers(-2, 3))])
+        for y in range(y1, y0 - 1, -12):
+            pts.append([x0 + int(rng.integers(-2, 3)), y])
+        poly = np.array(pts, dtype=np.int32).reshape((-1, 1, 2))
+        cv2.polylines(canvas, [poly], isClosed=True, color=(25, 25, 25), thickness=3)
+
+    for box in expected_boxes:
+        _draw_wavy_rect(rgb, box)
+
+    refined, report = refine_elements([], rgb)
+    assert report.added <= MAX_ADDED
+    assert len(refined) <= MAX_ADDED
+
+    for expected in expected_boxes:
+        best_iou = max((iou(e.bounds, expected) for e in refined), default=0.0)
+        assert best_iou >= 0.75, f"missed wavy box {expected}, best_iou={best_iou:.3f}"
+
+
+

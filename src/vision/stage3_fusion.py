@@ -28,6 +28,8 @@ from src.vision.geometry import area, center, overlap_ratio
 
 log = logging.getLogger(__name__)
 
+DEGENERATE_TEXT_BLOCK_AREA_FRAC = 0.70
+
 STRUCTURAL_CONTAINER_TYPES = frozenset({
     "card",
     "header",
@@ -148,6 +150,44 @@ def _merge_phrase_group(group: Sequence[TextRegion]) -> TextRegion:
     )
 
 
+def _filter_degenerate_text_blocks(
+    elements: Sequence[UIElement],
+    regions: Sequence[TextRegion],
+    image_size: Optional[Tuple[int, int]] = None,
+) -> List[UIElement]:
+    """Drop degenerate full-page ``text_block`` elements so OCR attaches to leaf elements."""
+    if not elements:
+        return []
+    if image_size is not None and image_size[0] > 0 and image_size[1] > 0:
+        page_area = float(image_size[0] * image_size[1])
+    else:
+        max_x = max(
+            [el.bounds.x + el.bounds.w for el in elements]
+            + [r.bounds.x + r.bounds.w for r in regions],
+            default=0.0,
+        )
+        max_y = max(
+            [el.bounds.y + el.bounds.h for el in elements]
+            + [r.bounds.y + r.bounds.h for r in regions],
+            default=0.0,
+        )
+        page_area = max_x * max_y
+    if page_area <= 0.0:
+        return list(elements)
+
+    kept: List[UIElement] = []
+    for el in elements:
+        if el.type == "text_block" and area(el.bounds) >= DEGENERATE_TEXT_BLOCK_AREA_FRAC * page_area:
+            log.debug(
+                "Stage 3: dropping degenerate full-page text_block %r (area_frac=%.2f)",
+                el.id,
+                area(el.bounds) / page_area,
+            )
+            continue
+        kept.append(el)
+    return kept
+
+
 def fuse_elements(
     elements: Sequence[UIElement],
     regions: Sequence[TextRegion],
@@ -155,6 +195,7 @@ def fuse_elements(
     orphan_threshold: float = IOU_ORPHAN_THRESHOLD,
     ambiguity_margin: float = IOU_AMBIGUITY_MARGIN,
     same_line_y_tol: float = TEXT_SAME_LINE_Y_TOLERANCE_PX,
+    image_size: Optional[Tuple[int, int]] = None,
 ) -> Tuple[List[EnrichedUIElement], List[TextRegion]]:
     """
     Fuse Stage 2A UIElements with Stage 2B TextRegions.
@@ -162,6 +203,7 @@ def fuse_elements(
     Returns:
         (enriched_elements, orphaned_text_regions)
     """
+    elements = _filter_degenerate_text_blocks(elements, regions, image_size=image_size)
     elem_to_regions, orphan_idxs = assign_regions(
         elements,
         regions,
@@ -245,8 +287,9 @@ def orphans_to_text_blocks(
 def run_stage3(
     stage2a_result: Stage2AResult,
     stage2b_regions: Sequence[TextRegion],
+    image_size: Optional[Tuple[int, int]] = None,
 ) -> Tuple[List[EnrichedUIElement], List[TextRegion]]:
     """
     Stage 3 entry point: fuse Stage 2A elements with Stage 2B OCR text regions.
     """
-    return fuse_elements(stage2a_result.elements, stage2b_regions)
+    return fuse_elements(stage2a_result.elements, stage2b_regions, image_size=image_size)

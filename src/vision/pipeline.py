@@ -212,7 +212,7 @@ def run_pipeline(
     effective_cv_refine = (
         cv_refine
         if cv_refine is not None
-        else (CV_REFINE_ENABLED and stage1_res.input_type == "screenshot")
+        else (CV_REFINE_ENABLED and stage1_res.input_type in ("screenshot", "sketch"))
     )
     if effective_cv_refine and stage2_res.status == "success":
         if save_debug_image:
@@ -246,7 +246,7 @@ def run_pipeline(
         )
 
     # Stages 3-7: Spatial fusion -> Containment -> Banding -> Layout -> Patterns -> Visual attrs -> Serialize UIR
-    enriched, orphans = run_stage3(stage2_res, ocr_regions)
+    enriched, orphans = run_stage3(stage2_res, ocr_regions, image_size=stage1_res.normalized_size)
     orphan_blocks = orphans_to_text_blocks(orphans, taken_ids=[e.id for e in enriched])
     uir_root = build_containment_tree([*enriched, *orphan_blocks], stage1_res.normalized_size)
     uir_root = group_horizontal_bands(uir_root)
