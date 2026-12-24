@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 260" width="1200" height="260" role="img" aria-label="Mirror-UI Banner">
+  <defs>
+    <style>
+      .disp { font-family: 'Montserrat', 'Segoe UI', system-ui, -apple-system, sans-serif; }
+      .body { font-family: 'Roboto', 'Segoe UI', system-ui, -apple-system, sans-serif; }
+    </style>
+  </defs>
+
+  <!-- Warm ivory canvas -->
+  <rect x="0" y="0" width="1200" height="260" rx="16" fill="#FAF7F4" stroke="#E4DED4" stroke-width="1.5"/>
+
+  <!-- Subtle architectural grid accents on right -->
+  <g opacity="0.45">
+    <line x1="940" y1="0" x2="940" y2="260" stroke="#E4DED4" stroke-width="1"/>
+    <line x1="1020" y1="0" x2="1020" y2="260" stroke="#E4DED4" stroke-width="1"/>
+    <line x1="1100" y1="0" x2="1100" y2="260" stroke="#E4DED4" stroke-width="1"/>
+    <line x1="900" y1="86" x2="1200" y2="86" stroke="#E4DED4" stroke-width="1"/>
+    <line x1="900" y1="173" x2="1200" y2="173" stroke="#E4DED4" stroke-width="1"/>
+  </g>
+  <!-- Top terracotta accent rule -->
+  <rect x="0" y="0" width="1200" height="5" rx="2.5" fill="#C85A31"/>
+
+  <!-- Right decorative wireframe -> code card motif -->
+  <g transform="translate(960, 46)">
+    <rect x="0" y="0" width="90" height="168" rx="8" fill="#FFFFFF" stroke="#E4DED4" stroke-width="1.5" stroke-dasharray="4 3"/>
+    <rect x="12" y="16" width="66" height="12" rx="3" fill="#F3EEE7"/>
+    <rect x="12" y="38" width="66" height="44" rx="4" fill="none" stroke="#8C867D" stroke-width="1.2"/>
+    <rect x="12" y="92" width="30" height="32" rx="3" fill="none" stroke="#8C867D" stroke-width="1.2"/>
+    <rect x="48" y="92" width="30" height="32" rx="3" fill="none" stroke="#8C867D" stroke-width="1.2"/>
+    <rect x="12" y="136" width="46" height="16" rx="4" fill="#F3EEE7"/>
+
+    <!-- Mirror axis -->
+    <line x1="103" y1="-6" x2="103" y2="174" stroke="#C85A31" stroke-width="2"/>
+    <polygon points="103,-12 107,-6 103,0 99,-6" fill="#C85A31"/>
+    <polygon points="103,168 107,174 103,180 99,174" fill="#C85A31"/>
+
+    <!-- Rendered React side -->
+    <rect x="116" y="0" width="90" height="168" rx="8" fill="#FFFFFF" stroke="#E4DED4" stroke-width="1.5"/>
+    <path d="M116 8a8 8 0 0 1 8-8h74a8 8 0 0 1 8 8v20H116z" fill="#262522"/>
+    <circle cx="129" cy="14" r="3" fill="#C85A31"/>
+    <rect x="172" y="10" width="24" height="8" rx="2" fill="#C85A31"/>
+    <rect x="128" y="38" width="66" height="44" rx="4" fill="#FCF1EE"/>
+    <line x1="138" y1="54" x2="180" y2="54" stroke="#262522" stroke-width="3" stroke-linecap="round"/>
+    <line x1="138" y1="66" x2="168" y2="66" stroke="#8C867D" stroke-width="2" stroke-linecap="round"/>
+    <rect x="128" y="92" width="30" height="32" rx="3" fill="#F3EEE7"/>
+    <rect x="164" y="92" width="30" height="32" rx="3" fill="#F3EEE7"/>
+    <rect x="128" y="136" width="46" height="16" rx="4" fill="#C85A31"/>
+  </g>
+
+  <!-- Mirror-UI Logo Emblem -->
+  <g transform="translate(52, 54) scale(1.26)">
+    <circle cx="60" cy="60" r="56" fill="#FCF1EE" stroke="#E4DED4" stroke-width="1.5"/>
+    <rect x="18" y="30" width="32" height="54" rx="4" fill="none" stroke="#5E5B55" stroke-width="1.5" stroke-dasharray="3.5 2.5"/>
+    <line x1="23" y1="38" x2="36" y2="38" stroke="#5E5B55" stroke-width="1.8" stroke-linecap="round"/>
+    <line x1="40" y1="38" x2="45" y2="38" stroke="#5E5B55" stroke-width="1.8" stroke-linecap="round"/>
+    <rect x="23" y="44" width="22" height="12" rx="2" fill="none" stroke="#5E5B55" stroke-width="1.2"/>
+    <line x1="26" y1="48" x2="38" y2="48" stroke="#5E5B55" stroke-width="1.3" stroke-linecap="round"/>
+    <line x1="26" y1="52" x2="34" y2="52" stroke="#C5BEB3" stroke-width="1.2" stroke-linecap="round"/>
+    <rect x="23" y="60" width="6" height="8" rx="1.5" fill="none" stroke="#5E5B55" stroke-width="1.1"/>
+    <rect x="31" y="60" width="6" height="8" rx="1.5" fill="none" stroke="#5E5B55" stroke-width="1.1"/>
+    <rect x="39" y="60" width="6" height="8" rx="1.5" fill="none" stroke="#5E5B55" stroke-width="1.1"/>
+    <rect x="23" y="72" width="14" height="6" rx="1.5" fill="none" stroke="#5E5B55" stroke-width="1.2"/>
+    <rect x="70" y="30" width="32" height="54" rx="4" fill="#FFFFFF" stroke="#E4DED4" stroke-width="1.2"/>
+    <path d="M70 34a4 4 0 0 1 4-4h24a4 4 0 0 1 4 4v7H70z" fill="#262522"/>
+    <circle cx="75" cy="35.5" r="1.5" fill="#C85A31"/>
+    <rect x="89" y="33.5" width="9" height="4" rx="1.2" fill="#C85A31"/>
+    <rect x="74" y="45" width="24" height="11" rx="2" fill="#FCF1EE"/>
+    <line x1="77" y1="49" x2="90" y2="49" stroke="#262522" stroke-width="1.8" stroke-linecap="round"/>
+    <line x1="77" y1="53" x2="86" y2="53" stroke="#9B958C" stroke-width="1.3" stroke-linecap="round"/>
+    <rect x="74" y="60" width="6.8" height="8" rx="1.5" fill="#F3EEE7"/>
+    <rect x="82.6" y="60" width="6.8" height="8" rx="1.5" fill="#F3EEE7"/>
+    <rect x="91.2" y="60" width="6.8" height="8" rx="1.5" fill="#F3EEE7"/>
+    <rect x="74" y="72" width="15" height="6" rx="1.5" fill="#C85A31"/>
+    <line x1="60" y1="18" x2="60" y2="102" stroke="#C85A31" stroke-width="2"/>
+    <polygon points="60,12 64,18 60,24 56,18" fill="#C85A31"/>
+    <polygon points="60,96 64,102 60,108 56,102" fill="#C85A31"/>
+    <circle cx="60" cy="60" r="4.5" fill="#FAF7F4" stroke="#C85A31" stroke-width="2"/>
+  </g>
+
+  <!-- Title & Subtitle -->
+  <text x="234" y="68" class="disp" font-size="11.5" font-weight="700" letter-spacing="1.6" fill="#C85A31">SCREENSHOT &amp; SKETCH TO CODE  ·  OPEN-WEIGHT SLM + RAG</text>
+  <text x="234" y="128" class="disp" font-size="54" font-weight="800" letter-spacing="-1.5" fill="#262522">MIRROR-UI</text>
+  <text x="234" y="162" class="body" font-size="19" font-weight="400" fill="#5E5B55">From Screenshot &amp; Sketch to Runnable React + Tailwind Code</text>
+
+  <!-- 4 Pill Callouts -->
+  <g transform="translate(234, 186)">
+    <rect x="0" y="0" width="138" height="32" rx="16" fill="#FFFFFF" stroke="#E4DED4" stroke-width="1.2"/>
+    <circle cx="16" cy="16" r="4" fill="#262522"/>
+    <text x="28" y="20.5" class="disp" font-size="11" font-weight="700" fill="#262522">ScreenVLM 316M</text>
+
+    <rect x="148" y="0" width="184" height="32" rx="16" fill="#FFFFFF" stroke="#E4DED4" stroke-width="1.2"/>
+    <circle cx="164" cy="16" r="4" fill="#C85A31"/>
+    <text x="176" y="20.5" class="disp" font-size="11" font-weight="700" fill="#262522">CPU RAG · 1.00 Recall@3</text>
+
+    <rect x="342" y="0" width="156" height="32" rx="16" fill="#FFFFFF" stroke="#E4DED4" stroke-width="1.2"/>
+    <circle cx="358" cy="16" r="4" fill="#C85A31"/>
+    <text x="370" y="20.5" class="disp" font-size="11" font-weight="700" fill="#262522">Qwen2.5-Coder SLM</text>
+
+    <rect x="508" y="0" width="204" height="32" rx="16" fill="#FCF1EE" stroke="#C85A31" stroke-width="1.2"/>
+    <circle cx="524" cy="16" r="4" fill="#C85A31"/>
+    <text x="536" y="20.5" class="disp" font-size="11" font-weight="700" fill="#AD4925">Self-Evolving Harness · +79.2%</text>
+  </g>
+</svg>
