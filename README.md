@@ -325,11 +325,3 @@ pytest tests/test_integration_rico.py tests/test_integration_d2c.py tests/test_c
 Pass `--debug-trace trace.json` to either `run_pipeline.py` or `run_codegen_pipeline.py` to export OpenTelemetry stage timing spans (or set `MIRROR_UI_TRACE=trace.json` in `.env`).
 
 ---
-
-## Academic Context
-
-Developed at the **Egyptian Chinese University (ECU)**, **Faculty of Computer Science — Major: Artificial Intelligence**.
-
-- **Dean:** Dr. Soha Safwat
-- **Course Instructors:** Dr. Marian Wagih (Computer Vision) · Dr. Noha Yehia (Natural Language Processing)
-- **Teaching Assistants:** Eng. Mohamed Hamdan · Eng. Mina Nasser
