@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
 from configs.profiles import available_profiles, get_profile
+from src.common.env import load_repo_dotenv
 from src.codegen.assembly import COMPILING_STATUSES, assemble
 from src.codegen.browser_render import DEFAULT_VIEWPORT, render_page, viewport_from_image
 from src.codegen.componentization import componentize
@@ -342,6 +343,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[Sequence[str]] = None, *, validator: Optional[Any] = None) -> int:
+    load_repo_dotenv()
     parser = build_parser()
     args = parser.parse_args(argv)
     return asyncio.run(

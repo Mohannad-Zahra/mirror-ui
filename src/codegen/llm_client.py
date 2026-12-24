@@ -323,7 +323,9 @@ def chat_response_for(router: "LLMRouter", role: str, **complete_kwargs) -> Call
 
 def _main(argv: Optional[Sequence[str]] = None) -> int:
     import argparse
+    from src.common.env import load_repo_dotenv
 
+    load_repo_dotenv()
     ap = argparse.ArgumentParser(description="Profile routing smoke test (ISSUE-032).")
     ap.add_argument("--profile", choices=available_profiles(), default=None,
                     help="laptop (default) or benchmark; falls back to MIRROR_UI_PROFILE")
