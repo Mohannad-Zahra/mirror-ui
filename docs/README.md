@@ -15,8 +15,12 @@ This directory contains the unified specification, brand and architectural SVGs,
   - [`mirror_ui_banner.svg`](assets/mirror_ui_banner.svg): README hero banner matching the warm-editorial presentation design system.
   - [`meta_harness_loop.svg`](assets/meta_harness_loop.svg): Trace-driven Meta-Harness evolution loop and verified progression chart.
   - [`remote_gpu_topology.svg`](assets/remote_gpu_topology.svg): Local CPU + Google Colab/Kaggle GPU tunnel topology diagram.
-  - [`demo_live_studio.png`](assets/demo_live_studio.png): Live Studio screenshot from `src/demo/app.py`.
-  - [`demo_architecture_xray.png`](assets/demo_architecture_xray.png): Architecture & Live X-Ray screenshot from `src/demo/app.py`.
+  - [`demo_live_studio.png`](assets/demo_live_studio.png): Full Live Studio page screenshot from `src/demo/app.py`.
+  - [`demo_architecture_xray.png`](assets/demo_architecture_xray.png): Full How It Works / Architecture & Live X-Ray page screenshot from `src/demo/app.py`.
+  - [`demo_tab_uir_tree.png`](assets/demo_tab_uir_tree.png): Live Studio `UIR Tree` inspector tab screenshot.
+  - [`demo_tab_overlay.png`](assets/demo_tab_overlay.png): Live Studio `Overlay` tab comparing raw VLM and CV-refined bounding boxes.
+  - [`demo_tab_upload_preview.png`](assets/demo_tab_upload_preview.png): Live Studio `Upload & Preview Output` tab screenshot.
+  - [`demo_tab_activity_log.png`](assets/demo_tab_activity_log.png): Live Studio `Activity Log` timeline screenshot.
 - [`guides/`](guides/):
   - [`serving_profiles.md`](guides/serving_profiles.md): Runtime profiles, `.env` auto-loading, remote cloud GPU offloading, per-agent model routing, and troubleshooting (ref: `ISSUE-032`).
   - [`observability.md`](guides/observability.md): OpenTelemetry tracing and span conventions (ref: `ISSUE-044`).

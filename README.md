@@ -45,9 +45,19 @@ All live metrics below come directly from [`docs/evaluation/harness_evolution_lo
 
 Mirror-UI includes a 2-page warm-editorial **Gradio Portfolio Studio** (`src/demo/app.py`) with a 6-stage visual execution ribbon, an interactive diamond-axis **Mirror Comparison slider**, an inline SVG **Score Progression chart**, runnable Vite + Tailwind zip bundling, and an **Architecture & Live X-Ray** inspector.
 
-| Live Studio — Execution Ribbon, Mirror Compare & Score Chart | How It Works — Architecture & Live X-Ray |
+| Live Studio — Full Execution, Mirror Compare & Generated Code | How It Works — Architecture & Live X-Ray |
 | :---: | :---: |
 | ![Mirror-UI Live Studio](docs/assets/demo_live_studio.png) | ![Mirror-UI Architecture X-Ray](docs/assets/demo_architecture_xray.png) |
+
+**Live Studio Inspector Tabs**
+
+| UIR Tree (`ui_tree.json` & Repeated Patterns) | Raw VLM vs. CV-Refined Box Overlay |
+| :---: | :---: |
+| ![Mirror-UI UIR Tree Tab](docs/assets/demo_tab_uir_tree.png) | ![Mirror-UI Overlay Tab](docs/assets/demo_tab_overlay.png) |
+
+| Upload & Preview Output (`.zip` / `App.jsx`) | Activity Log & Stage Timings |
+| :---: | :---: |
+| ![Mirror-UI Upload and Preview Tab](docs/assets/demo_tab_upload_preview.png) | ![Mirror-UI Activity Log Tab](docs/assets/demo_tab_activity_log.png) |
 
 Launch the studio locally (no GPU needed with `--mock-llm`, or connect a cloud GPU via `.env`):
 
