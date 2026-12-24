@@ -24,3 +24,6 @@ env/
 data/
 data/rico/images/
 data/rico/manifest.json
+
+# Local-only sequential demo design note
+docs/local_sequential_orchestration.md
