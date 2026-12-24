@@ -82,6 +82,10 @@ class RenderOutcome:
     height: Optional[int] = None      # the PNG's real height (the content's, when full_page)
     viewport: Optional[Viewport] = None   # what was asked for
     boxes: Dict[str, Any] = field(default_factory=dict)   # node id -> {x, y, w, h} from the DOM
+    console_errors: Tuple[str, ...] = ()
+    rendered_texts: Tuple[str, ...] = ()
+    dom_styles: Dict[str, Any] = field(default_factory=dict)
+    is_blank_page: bool = False
     error: Optional[str] = None
     detail: str = ""
     stderr: str = ""
@@ -104,6 +108,10 @@ class RenderOutcome:
             "render_viewport_width": self.viewport[0] if self.viewport else self.width,
             "render_viewport_height": self.viewport[1] if self.viewport else self.height,
             "render_boxes": dict(self.boxes),
+            "render_console_errors": list(self.console_errors),
+            "render_rendered_texts": list(self.rendered_texts),
+            "render_dom_styles": dict(self.dom_styles),
+            "render_is_blank_page": bool(self.is_blank_page),
             "render_error": self.error,
             "render_detail": self.detail,
             "render_stderr": self.stderr,
@@ -302,9 +310,20 @@ async def render_staged(project_dir: Path, *, viewport: Viewport = DEFAULT_VIEWP
         # where a leaked server would be hardest to find later.
         await server.stop()
 
+    console_errors = tuple(
+        str(x) for x in (answer.get("console_errors") or answer.get("page_errors") or ())
+    )
+    rendered_texts = tuple(str(x) for x in (answer.get("rendered_texts") or ()))
+    dom_styles = dict(answer.get("dom_styles") or {})
+    is_blank_page = bool(answer.get("is_blank_page", False))
+
     if answer.get("error"):
         log.warning("screenshot of %s failed: %s", url, answer.get("error"))
         return RenderOutcome(status=STATUS_RENDER_FAILED, stage=STAGE_SHOOT, url=url,
+                             console_errors=console_errors,
+                             rendered_texts=rendered_texts,
+                             dom_styles=dom_styles,
+                             is_blank_page=is_blank_page,
                              error=str(answer["error"]), detail=str(answer.get("detail") or ""),
                              elapsed_ms=elapsed())
 
@@ -330,6 +349,10 @@ async def render_staged(project_dir: Path, *, viewport: Viewport = DEFAULT_VIEWP
                          # height it actually has.
                          width=got[0], height=got[1], viewport=(width, height),
                          boxes=dict(answer.get("boxes") or {}),
+                         console_errors=console_errors,
+                         rendered_texts=rendered_texts,
+                         dom_styles=dom_styles,
+                         is_blank_page=is_blank_page,
                          elapsed_ms=elapsed(),
                          # The boot's own numbers (port, modules, boot_ms) belong to the outcome
                          # too: "it booted in 4s and compiled 3 modules" is what says the page was

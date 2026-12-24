@@ -208,7 +208,7 @@ def test_resolve_cuda_dtype_falls_back_to_float16():
 
 
 def test_screenvlm_rejects_remote_mode():
-    with pytest.raises(ValueError, match="RemoteQwen2VLInference"):
+    with pytest.raises(ValueError, match="STAGE2A_REMOTE_URL"):
         ScreenVLMInference(device="cpu", use_remote=True)
 
 
@@ -355,5 +355,36 @@ def test_screenvlm_generate_response_passes_no_repeat_ngram_size():
 
     out = eng.generate_response(Image.new("RGB", (64, 64), color="white"))
     assert out == "<screentag></screentag>"
-    assert generate_calls["no_repeat_ngram_size"] == SCREENVLM_NO_REPEAT_NGRAM_SIZE
+    if SCREENVLM_NO_REPEAT_NGRAM_SIZE > 0:
+        assert generate_calls["no_repeat_ngram_size"] == SCREENVLM_NO_REPEAT_NGRAM_SIZE
+    else:
+        assert "no_repeat_ngram_size" not in generate_calls
     assert generate_calls["do_sample"] is False
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        TimeoutError("socket timeout"),
+        RuntimeError("Remote ScreenVLM request timed out after 90s"),
+    ],
+)
+def test_infer_elements_fails_fast_on_remote_timeout(tmp_path, exc):
+    img_path = tmp_path / "screen.png"
+    Image.new("RGB", (640, 480), color="white").save(img_path)
+
+    attempts = {"count": 0}
+
+    class _TimeoutScreenVLM(ScreenVLMInference):
+        def load_model(self):
+            self.model = object()
+
+        def generate_response(self, pil_image, prompt_text="", **kwargs):
+            attempts["count"] += 1
+            raise exc
+
+    res = infer_elements(str(img_path), vlm_engine=_TimeoutScreenVLM(device="cpu"), max_retries=2)
+    assert res.status == "failed"
+    assert res.elements == []
+    assert attempts["count"] == 1
+    assert "timed out" in (res.error_message or "").lower()

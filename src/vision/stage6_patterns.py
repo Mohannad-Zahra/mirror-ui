@@ -22,6 +22,11 @@ _REFERENCE_SHAPES: Dict[tuple, str] = {
 }
 
 _STYLE_FIELDS = ("background", "border", "rounded", "shadow")
+_REPEATABLE_LEAF_TYPES = frozenset({"card", "container", "section"})
+
+
+def _size_bucket(node: UIRNode, step: float = 32.0) -> tuple:
+    return (int(round(node.bounds.w / step)), int(round(node.bounds.h / step)))
 
 
 def _pascal_case(name: str) -> str:
@@ -117,6 +122,28 @@ def detect_patterns(root: UIRNode) -> UIRNode:
                         suggested_component_name=comp_name,
                         variable_props=list(vprops),
                     )
+            elif (
+                len(members) >= 2
+                and not members[0].children
+                and members[0].type in _REPEATABLE_LEAF_TYPES
+            ):
+                by_bucket: Dict[tuple, List[UIRNode]] = {}
+                for m in members:
+                    by_bucket.setdefault(_size_bucket(m), []).append(m)
+                for group in by_bucket.values():
+                    if len(group) >= 2:
+                        vprops = variable_props(group)
+                        comp_name = suggest_component_name(group[0])
+                        for m in group:
+                            m.repeated_pattern = RepeatedPattern(
+                                is_repeated=True,
+                                instance_count=len(group),
+                                suggested_component_name=comp_name,
+                                variable_props=list(vprops),
+                            )
+                    else:
+                        for m in group:
+                            m.repeated_pattern = None
             else:
                 for m in members:
                     m.repeated_pattern = None

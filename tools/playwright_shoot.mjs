@@ -99,6 +99,78 @@ async function readBoxes(page) {
   });
 }
 
+async function readTelemetry(page) {
+  return page.evaluate(() => {
+    const renderedTexts = [];
+    const seenTexts = new Set();
+    const isVisible = (el) => {
+      if (!el || el.nodeType !== 1) return false;
+      const style = window.getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden" || parseFloat(style.opacity || "1") === 0) {
+        return false;
+      }
+      return true;
+    };
+    const pushText = (raw) => {
+      const text = String(raw || "").replace(/\s+/g, " ").trim();
+      if (text && !seenTexts.has(text)) {
+        seenTexts.add(text);
+        renderedTexts.push(text);
+      }
+    };
+
+    if (document.body) {
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      let node = walker.nextNode();
+      while (node) {
+        const parent = node.parentElement;
+        if (parent && !["SCRIPT", "STYLE", "NOSCRIPT"].includes(parent.tagName) && isVisible(parent)) {
+          const rect = parent.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            pushText(node.nodeValue);
+          }
+        }
+        node = walker.nextNode();
+      }
+      for (const el of document.querySelectorAll("input[placeholder], textarea[placeholder]")) {
+        if (isVisible(el)) {
+          pushText(el.getAttribute("placeholder"));
+        }
+      }
+    }
+
+    const domStyles = {};
+    for (const element of document.querySelectorAll("[data-uir-id]")) {
+      const id = element.dataset.uirId;
+      if (!id || Object.prototype.hasOwnProperty.call(domStyles, id)) continue;
+      const style = window.getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      domStyles[id] = {
+        backgroundColor: style.backgroundColor,
+        color: style.color,
+        fontSize: style.fontSize,
+        fontWeight: style.fontWeight,
+        borderRadius: style.borderRadius,
+        borderColor: style.borderColor,
+        width: rect.width,
+        height: rect.height,
+      };
+    }
+
+    const bodyText = document.body ? (document.body.innerText || "").trim() : "";
+    const root = document.getElementById("root") || document.body;
+    const rootRect = root ? root.getBoundingClientRect() : { width: 0, height: 0 };
+    const hasPaintedRoot = Boolean(root && root.childElementCount > 0 && rootRect.width > 0 && rootRect.height > 0);
+    const isBlankPage = bodyText.length === 0 && !hasPaintedRoot;
+
+    return {
+      rendered_texts: renderedTexts,
+      dom_styles: domStyles,
+      is_blank_page: isBlankPage,
+    };
+  });
+}
+
 async function waitForRenderedPage(page, timeoutMs) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -164,6 +236,15 @@ async function main() {
       reducedMotion: "reduce",        // stable screenshots, and the loop never compares animation
     });
     const page = await context.newPage();
+    const pageErrors = [];
+    page.on("pageerror", (err) => {
+      pageErrors.push(String((err && err.message) || err));
+    });
+    page.on("console", (msg) => {
+      if (msg.type() === "error") {
+        pageErrors.push(`console.error: ${msg.text()}`);
+      }
+    });
     const navigationStart = Date.now();
     let renders = 0;
     // A reload caused by Vite's dependency optimizer lands mid-wait; retry the navigation rather
@@ -179,6 +260,11 @@ async function main() {
         // "does the file exist?" instead of the exit code would score an empty page, which is the
         // failure this whole tool exists to prevent. `shot.blank.png` cannot be mistaken for one.
         const blankTarget = target.replace(/\.png$/i, "") + ".blank.png";
+        const blankTelemetry = await readTelemetry(page).catch(() => ({
+          rendered_texts: [],
+          dom_styles: {},
+          is_blank_page: true,
+        }));
         await page.screenshot({ path: blankTarget, fullPage, animations: "disabled" });
         await browser.close();
         browser = null;
@@ -189,13 +275,30 @@ async function main() {
                 "would score as a blank design (pass allow_blank to keep it)",
               debug_path: blankTarget,
               mounted: false,
+              console_errors: pageErrors,
+              page_errors: pageErrors,
+              rendered_texts: blankTelemetry.rendered_texts,
+              dom_styles: blankTelemetry.dom_styles,
+              is_blank_page: blankTelemetry.is_blank_page,
+              ...(pageErrors.length ? { detail: pageErrors.join(" | ") } : {}),
             },
             1,
           );
         }
         return done(
-          { screenshot_path: blankTarget, width, height, mounted: false, renders: 0,
-            warnings: ["the page never rendered any content"] },
+          {
+            screenshot_path: blankTarget,
+            width,
+            height,
+            mounted: false,
+            renders: 0,
+            console_errors: pageErrors,
+            page_errors: pageErrors,
+            rendered_texts: blankTelemetry.rendered_texts,
+            dom_styles: blankTelemetry.dom_styles,
+            is_blank_page: blankTelemetry.is_blank_page,
+            warnings: ["the page never rendered any content"],
+          },
           0,
         );
       }
@@ -206,6 +309,7 @@ async function main() {
     // coordinates. Read here, while the page is open — a second boot would cost another Vite start
     // and could photograph a different render.
     const boxes = collectBoxes ? await readBoxes(page) : null;
+    const telemetry = await readTelemetry(page);
 
     await page.screenshot({ path: target, fullPage, animations: "disabled" });
     await browser.close();
@@ -235,6 +339,11 @@ async function main() {
         navigation_ms: navigationMs,
         renders,
         mounted: true,
+        console_errors: pageErrors,
+        page_errors: pageErrors,
+        rendered_texts: telemetry.rendered_texts,
+        dom_styles: telemetry.dom_styles,
+        is_blank_page: telemetry.is_blank_page,
         ...(boxes
           ? { boxes: boxes.boxes, box_count: Object.keys(boxes.boxes).length,
               duplicate_ids: boxes.duplicates }

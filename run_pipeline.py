@@ -8,12 +8,14 @@ import argparse
 import os
 import sys
 
+from src.common.env import load_repo_dotenv
 from src.observability.tracing import (TRACE_ENV, configure, configure_from_env, enabled,
                                        exporter_spans, summarise)
 from src.vision.pipeline import run_pipeline
 
 
 def main(argv=None) -> int:
+    load_repo_dotenv()
     parser = argparse.ArgumentParser(description="Run the UI-to-code pipeline on an image or PDF.")
     parser.add_argument("input", nargs="?", help="path to an image or a PDF")
     parser.add_argument("--debug-trace", metavar="PATH", default=None,

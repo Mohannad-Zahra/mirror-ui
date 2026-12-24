@@ -112,12 +112,16 @@ def compare_render(ui_tree: Mapping[str, Any], render_screenshot: Path | str,
                    input_image: Optional[Path | str] = None,
                    render_size: Optional[tuple] = None,
                    comparator: Optional[VisualComparator] = None,
-                   decide: bool = True) -> ComparisonResult:
+                   decide: bool = True,
+                   rendered_texts: Optional[Any] = None,
+                   dom_styles: Optional[Mapping[str, Any]] = None,
+                   visual_context: Optional[Mapping[str, Any]] = None) -> ComparisonResult:
     """Score one render against the profile it was generated from.
 
     `decide=True` is the accept/reject check and is the only path that asks DreamSim. Everything
     before that decision uses `compare()`, which never touches it.
     """
+    _ = (dom_styles, visual_context)
     comparator = comparator or VisualComparator()
     candidate = load_image(render_screenshot)
     rendered_size = (candidate.shape[1], candidate.shape[0])
@@ -152,22 +156,38 @@ def compare_render(ui_tree: Mapping[str, Any], render_screenshot: Path | str,
         # No profile image: the geometry can still be scored, but there is nothing to compare
         # pixel-wise. Recording a perfect SSIM here would be a lie with a number attached.
         log.warning("no input image given: the comparison is geometry-only")
-        result = comparator.compare(np.zeros((8, 8, 3), np.uint8), np.zeros((8, 8, 3), np.uint8),
-                                    reference_boxes=reference_boxes,
-                                    candidate_boxes=candidate_boxes)
-        metrics = {k: (None if k in ("ssim", "cw_ssim", "lpips", "clip", "dreamsim") else v)
-                   for k, v in result.metrics.items()}
+        result = comparator.compare(
+            np.zeros((8, 8, 3), np.uint8), np.zeros((8, 8, 3), np.uint8),
+            reference_boxes=reference_boxes,
+            candidate_boxes=candidate_boxes,
+            canvas_size=render_size,
+            uir_doc=ui_tree if rendered_texts is not None else None,
+            rendered_texts=rendered_texts,
+        )
+        metrics = {
+            k: (None if k in ("ssim", "cw_ssim", "lpips", "clip", "dreamsim",
+                              "color_sim", "delta_e_mean", "bg_color_sim", "palette_sim") else v)
+            for k, v in result.metrics.items()
+        }
         available = {k: v for k, v in metrics.items() if v is not None}
         total = sum(result.weights.get(k, 0.0) for k in available) or 1.0
         composite = sum(v * result.weights.get(k, 0.0) for k, v in available.items()) / total
-        return ComparisonResult(composite=float(np.clip(composite, 0.0, 1.0)), metrics=metrics,
-                                weights=dict(result.weights), matching=result.matching,
-                                threshold=result.threshold,
-                                warnings=tuple(warnings + ["no input image: geometry-only score"]))
+        return ComparisonResult(
+            composite=float(np.clip(composite, 0.0, 1.0)), metrics=metrics,
+            weights=dict(result.weights), matching=result.matching,
+            threshold=result.threshold,
+            warnings=tuple(warnings + ["no input image: geometry-only score"]),
+            stretch_violations=result.stretch_violations,
+            missing_texts=result.missing_texts,
+        )
 
-    return comparator.compare_arrays(reference, candidate, reference_boxes=reference_boxes,
-                                     candidate_boxes=candidate_boxes, warnings=warnings,
-                                     decide=decide)
+    return comparator.compare_arrays(
+        reference, candidate, reference_boxes=reference_boxes,
+        candidate_boxes=candidate_boxes, warnings=warnings,
+        decide=decide, canvas_size=render_size,
+        uir_doc=ui_tree if rendered_texts is not None else None,
+        rendered_texts=rendered_texts,
+    )
 
 
 def _aspect_differs(a: tuple, b: tuple, tolerance: float = 0.01) -> bool:

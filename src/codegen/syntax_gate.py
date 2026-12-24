@@ -38,12 +38,19 @@ is the thin wrapper that moves session state in and out.
 import asyncio
 import json
 import logging
+import posixpath
+import re
 import tempfile
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from configs.config import MAX_REPAIR_ATTEMPTS
+from src.codegen.import_gate import (IMPORT_CODES, REASON_UNRESOLVED_EXPORT,
+                                     REASON_UNRESOLVED_IMPORT, REASON_UNRESOLVED_LOCAL,
+                                     TEMPLATE_DIR, _lucide_exports, check_imports,
+                                     parse_imports, shim_unresolved_imports)
 
 log = logging.getLogger(__name__)
 
@@ -245,6 +252,17 @@ def classify_error(error: Dict[str, Any], source: str) -> str:
         return UNRECOVERABLE
     if code in NEEDS_MODEL_CODES:
         return NEEDS_MODEL
+    if code == REASON_UNRESOLVED_IMPORT:
+        # An unknown UI library that only supplies components is fixed by inlining fallbacks; any
+        # other unresolved import (hooks, namespaces, aliases) needs the model.
+        return AUTO_FIXABLE if error.get("shim") else NEEDS_MODEL
+    if code == REASON_UNRESOLVED_LOCAL:
+        # Wrong relative paths or missing local component files can be fixed deterministically by
+        # basename resolution or local fallback stub injection.
+        return AUTO_FIXABLE
+    if code == REASON_UNRESOLVED_EXPORT:
+        # Unknown lucide-react icon exports can be mapped to the closest valid export (or Circle).
+        return AUTO_FIXABLE
     if code == REASON_UNEXPECTED_TOKEN:
         # A trailing comma between attributes is the one generic UnexpectedToken that a string
         # edit can fix. The decision is made on the error's own position, never on "does the file
@@ -349,6 +367,223 @@ def fix_attribute_commas(source: str,
     return "".join(out), removed
 
 
+# --- deterministic import fixers ---------------------------------------------
+
+def _levenshtein(a: str, b: str) -> int:
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        curr = [i]
+        for j, cb in enumerate(b, 1):
+            cost = 0 if ca == cb else 1
+            curr.append(min(curr[-1] + 1, prev[j] + 1, prev[j - 1] + cost))
+        prev = curr
+    return prev[-1]
+
+
+def _closest_lucide_export(name: str, exports: Iterable[str]) -> str:
+    export_set = set(exports)
+    if name in export_set:
+        return name
+    stripped = name[:-4] if name.endswith("Icon") and len(name) > 4 else name
+    if stripped in export_set:
+        return stripped
+    low_map = {e.lower(): e for e in export_set}
+    if name.lower() in low_map:
+        return low_map[name.lower()]
+    if stripped.lower() in low_map:
+        return low_map[stripped.lower()]
+    target = stripped.lower()
+    best_name = ""
+    best_dist = 3  # accept only distance <= 2
+    for candidate in export_set:
+        if abs(len(candidate) - len(stripped)) > 2:
+            continue
+        dist = _levenshtein(target, candidate.lower())
+        if dist < best_dist:
+            best_dist = dist
+            best_name = candidate
+            if dist == 1:
+                break
+    if best_name:
+        return best_name
+    return "Circle" if "Circle" in export_set else next(iter(sorted(export_set)), "Circle")
+
+
+def _build_basename_index(files: Iterable[str]) -> Dict[str, List[str]]:
+    index: Dict[str, List[str]] = {}
+    for f in files:
+        norm = f.replace("\\", "/")
+        stem = posixpath.splitext(posixpath.basename(norm))[0]
+        index.setdefault(stem, []).append(norm)
+    return index
+
+
+def _relative_spec(from_file: str, to_file: str) -> str:
+    rel = posixpath.relpath(to_file.replace("\\", "/"), posixpath.dirname(from_file.replace("\\", "/")) or ".")
+    if not rel.startswith("."):
+        rel = "./" + rel
+    for ext in (".jsx", ".js", ".tsx", ".ts"):
+        if rel.endswith(ext):
+            return rel[:-len(ext)]
+    return rel
+
+
+def fix_alias_imports(files: Dict[str, str]) -> Tuple[Dict[str, str], int]:
+    """Rewrite ``@/`` path alias imports to relative paths when they match a generated file."""
+    fixed_files = dict(files)
+    total = 0
+    known = {f.replace("\\", "/") for f in files}
+    basename_idx = _build_basename_index(known)
+    suffixes = ("", ".jsx", ".js", ".tsx", ".ts", "/index.jsx", "/index.js", "/index.tsx")
+
+    for path, source in list(fixed_files.items()):
+        refs = parse_imports(source)
+        edits: List[Tuple[int, int, str]] = []
+        for ref in refs:
+            if not ref.spec.startswith("@/"):
+                continue
+            tail = ref.spec[2:]
+            target = None
+            for base in (f"src/{tail}", tail):
+                for sfx in suffixes:
+                    cand = f"{base}{sfx}"
+                    if cand in known:
+                        target = cand
+                        break
+                if target:
+                    break
+            if target is None:
+                stem = posixpath.splitext(posixpath.basename(tail))[0]
+                matches = basename_idx.get(stem) or []
+                if len(matches) == 1:
+                    target = matches[0]
+            if target is None:
+                continue
+            new_spec = _relative_spec(path, target)
+            snippet = source[ref.start:ref.end]
+            replaced = snippet.replace(ref.spec, new_spec, 1)
+            if replaced != snippet:
+                edits.append((ref.start, ref.end, replaced))
+        if edits:
+            out = source
+            for start, end, repl in sorted(edits, key=lambda e: e[0], reverse=True):
+                out = out[:start] + repl + out[end:]
+            fixed_files[path] = out
+            total += len(edits)
+    return fixed_files, total
+
+
+def fix_local_imports(files: Dict[str, str]) -> Tuple[Dict[str, str], int]:
+    """Resolve wrong relative imports by basename against `files`, or inject a local stub."""
+    fixed_files = dict(files)
+    total = 0
+    known = {f.replace("\\", "/") for f in files}
+    basename_idx = _build_basename_index(known)
+    suffixes = ("", ".jsx", ".js", ".tsx", ".ts", ".json", "/index.jsx", "/index.js", "/index.tsx")
+
+    def _exists(importer: str, spec: str) -> bool:
+        base = posixpath.normpath(posixpath.join(posixpath.dirname(importer.replace("\\", "/")), spec))
+        return any(f"{base}{sfx}" in known for sfx in suffixes)
+
+    for path, source in list(fixed_files.items()):
+        refs = parse_imports(source)
+        edits: List[Tuple[int, int, str]] = []
+        for ref in refs:
+            if not ref.is_relative:
+                continue
+            ext = posixpath.splitext(ref.spec)[1]
+            if ext and ext not in (".jsx", ".js", ".tsx", ".ts"):
+                continue
+            if _exists(path, ref.spec):
+                continue
+            stem = posixpath.splitext(posixpath.basename(ref.spec))[0]
+            matches = [m for m in (basename_idx.get(stem) or []) if m != path.replace("\\", "/")]
+            if matches:
+                target = sorted(matches)[0]
+                new_spec = _relative_spec(path, target)
+                snippet = source[ref.start:ref.end]
+                replaced = snippet.replace(ref.spec, new_spec, 1)
+                if replaced != snippet:
+                    edits.append((ref.start, ref.end, replaced))
+            else:
+                names = list(dict.fromkeys(ref.locals))
+                if names:
+                    stubs = "\n".join(f"const {n} = () => null;" for n in names)
+                    repl = f'// mirror-ui: stubbed missing local import "{ref.spec}"\n{stubs}'
+                else:
+                    repl = f'// mirror-ui: removed missing local import "{ref.spec}"'
+                edits.append((ref.start, ref.end, repl))
+        if edits:
+            out = source
+            for start, end, repl in sorted(edits, key=lambda e: e[0], reverse=True):
+                out = out[:start] + repl + out[end:]
+            fixed_files[path] = out
+            total += len(edits)
+    return fixed_files, total
+
+
+def fix_lucide_exports(files: Dict[str, str], *, template_dir: Optional[Path] = None) -> Tuple[Dict[str, str], int]:
+    """Map hallucinated `lucide-react` icon imports to valid exports (fallback: `Circle`)."""
+    exports = _lucide_exports(str(template_dir or TEMPLATE_DIR))
+    if not exports:
+        return dict(files), 0
+
+    fixed_files = dict(files)
+    total = 0
+    for path, source in list(fixed_files.items()):
+        refs = parse_imports(source)
+        edits: List[Tuple[int, int, str]] = []
+        for ref in refs:
+            if ref.package != "lucide-react" or not ref.named:
+                continue
+            changed_any = False
+            new_items: List[str] = []
+            seen_locals: set = set()
+            for imported, local in ref.named:
+                mapped = _closest_lucide_export(imported, exports)
+                if mapped != imported:
+                    changed_any = True
+                if local in seen_locals:
+                    continue
+                seen_locals.add(local)
+                if mapped == local:
+                    new_items.append(mapped)
+                else:
+                    new_items.append(f"{mapped} as {local}")
+            if changed_any:
+                repl = f'import {{ {", ".join(new_items)} }} from "{ref.spec}";'
+                edits.append((ref.start, ref.end, repl))
+        if edits:
+            out = source
+            for start, end, repl in sorted(edits, key=lambda e: e[0], reverse=True):
+                out = out[:start] + repl + out[end:]
+            fixed_files[path] = out
+            total += len(edits)
+    return fixed_files, total
+
+
+def _token_retention(before: str, after: str) -> float:
+    """Fraction of non-whitespace tokens from `before` still present in `after` (0.0 - 1.0)."""
+    tok_before = re.findall(r"\S+", before)
+    if not tok_before:
+        return 1.0
+    tok_after = Counter(re.findall(r"\S+", after))
+    kept = 0
+    for tok, count in Counter(tok_before).items():
+        kept += min(count, tok_after.get(tok, 0))
+    return kept / len(tok_before)
+
+
+def _has_default_export(source: str) -> bool:
+    return re.search(r"^\s*export\s+default\s+", source, re.M) is not None
+
+
 # --- the batch ----------------------------------------------------------------
 
 @dataclass
@@ -432,7 +667,8 @@ class ValidationOutcome:
 
 async def validate_files(files: Dict[str, str], *, validator: Optional[Callable[..., Awaitable]] = None,
                         node: str = "node", tool: Optional[Path] = None,
-                        max_rounds: int = 2, autofix: bool = True) -> ValidationOutcome:
+                        max_rounds: int = 2, autofix: bool = True,
+                         check_import_targets: bool = True) -> ValidationOutcome:
     """Validate a batch, auto-fix what a string edit can fix, and report what needs the model.
 
     files:      {relative path: jsx source}. Paths are preserved exactly, so `src/App.jsx` stays
@@ -461,8 +697,32 @@ async def validate_files(files: Dict[str, str], *, validator: Optional[Callable[
 
             result = await validator(list(content), cwd=workdir)
             any_fixed = False
+            if autofix:
+                alias_fixed, alias_count = fix_alias_imports(content)
+                if alias_count:
+                    for p, src in alias_fixed.items():
+                        if src != content[p]:
+                            content[p] = src
+                            autofixed.add(p)
+                    any_fixed = True
+                local_fixed, local_count = fix_local_imports(content)
+                if local_count:
+                    for p, src in local_fixed.items():
+                        if src != content[p]:
+                            content[p] = src
+                            autofixed.add(p)
+                    any_fixed = True
+                lucide_fixed, lucide_count = fix_lucide_exports(content)
+                if lucide_count:
+                    for p, src in lucide_fixed.items():
+                        if src != content[p]:
+                            content[p] = src
+                            autofixed.add(p)
+                    any_fixed = True
             for path, source in list(content.items()):
-                errors = result.get(path) or []
+                errors = list(result.get(path) or [])
+                if check_import_targets and not any(e.get("code") == REASON_FILE_READ for e in errors):
+                    errors.extend(check_imports(path, source, content))
                 report = reports[path]
                 report.errors = errors
                 report.rounds = round_number
@@ -474,6 +734,11 @@ async def validate_files(files: Dict[str, str], *, validator: Optional[Callable[
                     continue
                 if report.classification == AUTO_FIXABLE and autofix:
                     fixed_source, removed = fix_attribute_commas(source, errors)
+                    if any(e.get("code") in IMPORT_CODES for e in errors):
+                        fixed_source, shimmed = shim_unresolved_imports(fixed_source)
+                        removed += len(shimmed)
+                        if shimmed:
+                            log.info("%s: inlined fallbacks for uninstalled package(s) %s", path, shimmed)
                     if removed and fixed_source != source:
                         content[path] = fixed_source
                         autofixed.add(path)
@@ -551,21 +816,52 @@ async def run_syntax_loop(files: Dict[str, str], repair: Optional[Callable[[Dict
             exhausted = True
             break
         repaired = await repair(payload) or {}
-        content = dict(outcome.files)
+        prev_content = dict(outcome.files)
+        prev_errors = {p: len(r.errors) for p, r in outcome.reports.items()}
+        candidate = dict(prev_content)
         changed = set()
         for path, source in repaired.items():
-            if path in content and isinstance(source, str) and source.strip() \
-                    and source != content[path]:
-                content[path] = source
+            if path in candidate and isinstance(source, str) and source.strip() \
+                    and source != candidate[path]:
+                # Content-preservation guard: prevent the model from hollowing out JSX just to
+                # reach zero parse errors.
+                if _has_default_export(prev_content[path]) and not _has_default_export(source):
+                    log.info("%s: repair rejected (dropped default export)", path)
+                    continue
+                retention = _token_retention(prev_content[path], source)
+                if retention < 0.60:
+                    log.info("%s: repair rejected (token retention %.2f < 0.60)", path, retention)
+                    continue
+                candidate[path] = source
                 changed.add(path)
-        outcome = await validate_files(content, **validate_kwargs)
-        # Each `validate_files` call starts a fresh outcome, so the attempt count comes from the
-        # loop, not from the object it just replaced.
-        outcome.repair_rounds = iterations
+        if not changed:
+            outcome.repair_rounds = iterations
+            continue
+        new_outcome = await validate_files(candidate, **validate_kwargs)
+        # Error-reduction acceptance: keep a file's repair only if its error count strictly dropped.
+        accepted_any = False
+        merged = dict(prev_content)
+        accepted_paths = set()
         for path in changed:
-            report = outcome.reports.get(path)
-            if report is not None and report.ok:
-                report.repaired = True
+            before_n = prev_errors.get(path, 0)
+            after_report = new_outcome.reports.get(path)
+            after_n = len(after_report.errors) if after_report is not None else before_n
+            if after_n < before_n:
+                merged[path] = new_outcome.files[path]
+                accepted_paths.add(path)
+                accepted_any = True
+            else:
+                log.info("%s: repair rejected (errors %d -> %d)", path, before_n, after_n)
+        if accepted_any:
+            if accepted_paths == changed:
+                outcome = new_outcome
+            else:
+                outcome = await validate_files(merged, **validate_kwargs)
+            for path in accepted_paths:
+                report = outcome.reports.get(path)
+                if report is not None and report.ok:
+                    report.repaired = True
+        outcome.repair_rounds = iterations
     if outcome.needs_repair and (repair is None or exhausted or iterations >= max_iterations):
         # Nothing left to try: a file that survives every repair attempt ends the loop here.
         outcome.status = STATUS_SYNTAX_FAILED

@@ -1,0 +1,27 @@
+{
+  "schema_version": "1.0",
+  "splits": {
+    "dev": [
+      {
+        "id": "landing_page",
+        "image": "tests/fixtures/landing_page.png",
+        "gt_annotation": "tests/fixtures/landing_page_gt.json",
+        "uir": null,
+        "notes": "Synthetic landing page fixture with 1280x800 ground-truth element bounds."
+      },
+      {
+        "id": "cards_page",
+        "image": "tests/fixtures/cards_page.png",
+        "gt_annotation": "tests/fixtures/cards_page_vlm.json",
+        "uir": null,
+        "notes": "Synthetic cards grid fixture with VLM elements and OCR regions."
+      }
+    ],
+    "val": [],
+    "test": []
+  },
+  "schema_note": {
+    "val": "Placeholder split. Populate with held-out validation entries using {id, image, gt_annotation, uir, notes}.",
+    "test": "Placeholder split. Populate with held-out test entries using {id, image, gt_annotation, uir, notes}."
+  }
+}

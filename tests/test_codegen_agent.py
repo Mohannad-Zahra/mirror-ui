@@ -333,13 +333,33 @@ class TestPromptBudgeting:
         assert "// ... parent code truncated" in user
 
     def test_build_codegen_prompt_single_pass_drops_rag_then_shrinks_parent(self, monkeypatch):
-        monkeypatch.setenv("MIRROR_UI_MAX_PROMPT_CHARS", "3200")
+        monkeypatch.setenv("MIRROR_UI_MAX_PROMPT_CHARS", "6800")
         big_parent = "\n".join(f"const p_{i} = {i};" for i in range(100))
         big_rag = "R" * 1500
         msgs = build_codegen_prompt(SIGN_UP, parent_code=big_parent, rag_examples=[big_rag])
         user = msgs[1]["content"]
         assert "## Reference examples" not in user
         assert "// ... parent code truncated" in user
+
+    def test_generate_jsx_async_continues_once_on_length_truncation(self):
+        from src.codegen.llm_client import LLMResponse
+
+        replies = [
+            LLMResponse(role="codegen_leaf", model="m", text="export default function A() {\n  return <button>",
+                        latency_ms=1.0, finish_reason="length"),
+            LLMResponse(role="codegen_leaf", model="m", text="Sign Up</button>;\n}",
+                        latency_ms=1.0, finish_reason="stop"),
+        ]
+        seen_calls = []
+
+        async def fake_chat(messages):
+            seen_calls.append(messages)
+            return replies.pop(0)
+
+        jsx = asyncio.run(generate_jsx_async(SIGN_UP, chat=fake_chat))
+        assert len(seen_calls) == 2
+        assert "export default function A()" in jsx
+        assert "<button>Sign Up</button>" in jsx
 
 
 # ---------------------------------------------------------------- live model (skipped unless a server is set)

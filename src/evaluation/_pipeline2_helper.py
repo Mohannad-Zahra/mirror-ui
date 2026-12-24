@@ -18,9 +18,10 @@ from configs.profiles import ServingProfile, get_profile
 from src.codegen.assembly import COMPILING_STATUSES, assemble
 from src.codegen.browser_render import DEFAULT_VIEWPORT, render_page, viewport_from_image
 from src.codegen.componentization import componentize
-from src.codegen.correction import make_correction, run_correction_loop
+from src.codegen.correction import make_correction, run_correction_loop_async
 from src.codegen.fanout import generate_tree
 from src.codegen.ingestion import ingest_ui_tree
+from src.codegen.layout_compiler import compile_uir_to_jsx
 from src.codegen.llm_client import LLMRouter, chat_for
 from src.codegen.rag.retrieval import RAGRetrievalTool, crop_node_region
 from src.codegen.rag.store import PatternStore
@@ -120,6 +121,40 @@ def _make_rag_lookup(
     return _lookup
 
 
+async def _request_arm2_patches(
+    doc: Mapping[str, Any],
+    chat_factory: Callable[[str], Callable[[Sequence[Mapping[str, str]]], Any]],
+) -> Optional[Dict[str, Dict[str, Any]]]:
+    """Ask the SLM for optional structured JSON refinement patches for arm=2."""
+    prompt = [
+        {
+            "role": "system",
+            "content": (
+                "Return ONLY a JSON object mapping UIR node_id to optional refinement fields "
+                '{"extra_classes": "...", "tag": "...", "aria_label": "...", "icon_name": "..."}. '
+                "Return {} if no refinement is needed."
+            ),
+        },
+        {
+            "role": "user",
+            "content": json.dumps(doc.get("root", doc))[:6000],
+        },
+    ]
+    try:
+        chat = chat_factory("targeted_correction")
+        raw = await chat(prompt)
+        text = str(raw or "").strip()
+        fence = re.search(r"```(?:json)?\s*(.*?)```", text, re.S)
+        if fence:
+            text = fence.group(1).strip()
+        parsed = json.loads(text)
+        if not isinstance(parsed, dict):
+            return None
+        return {str(k): v for k, v in parsed.items() if isinstance(v, dict)}
+    except Exception:
+        return None
+
+
 async def evaluate_one_uir_async(
     uir_path: Path,
     *,
@@ -136,6 +171,8 @@ async def evaluate_one_uir_async(
     work_dir: Optional[Path] = None,
     on_stage: Optional[Callable[[str, Dict[str, Any]], None]] = None,
     project_dir: Optional[Path] = None,
+    arm: int = 1,
+    visual_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Run Pipeline 2 stages on one UIR JSON and return structured metrics."""
     started = time.perf_counter()
@@ -143,6 +180,9 @@ async def evaluate_one_uir_async(
 
     if mock_llm:
         chat_factory = build_mock_chat_for_role()
+        namer = None
+    elif arm == 3:
+        chat_factory = None
         namer = None
     else:
         resolved_profile = profile or get_profile()
@@ -163,13 +203,15 @@ async def evaluate_one_uir_async(
                 "sample": uir_path.name,
                 "components_count": len(component_entries),
                 "use_rag": use_rag,
+                "arm": arm,
             },
         )
 
     modality = doc.get("modality")
     loaded_image = None
     if (
-        use_rag
+        arm in (0, 1)
+        and use_rag
         and visual_rerank is not False
         and modality == "screenshot"
         and input_image is not None
@@ -184,36 +226,73 @@ async def evaluate_one_uir_async(
             input_image_array=loaded_image,
             visual_rerank=visual_rerank,
         )
-        if use_rag
+        if use_rag and arm in (0, 1)
         else None
     )
-    gen_res = await generate_tree(
-        doc["root"],
-        chat_factory,
-        rag_examples=rag_fn,
-        component_entries=component_entries or None,
-    )
+
+    gen_failures: Dict[str, Any] = {}
+    comp_names: Dict[str, str] = {}
+    if arm == 3:
+        raw_files = compile_uir_to_jsx(doc, visual_context=visual_context)
+    elif arm == 2:
+        skeleton_files = compile_uir_to_jsx(doc, visual_context=visual_context)
+        raw_files = skeleton_files
+        if chat_factory is not None:
+            patches = await _request_arm2_patches(doc, chat_factory)
+            if patches:
+                try:
+                    raw_files = compile_uir_to_jsx(
+                        doc, visual_context=visual_context, patches=patches
+                    )
+                except Exception:
+                    raw_files = skeleton_files
+    elif arm == 0:
+        gen_res = await generate_tree(
+            doc["root"],
+            chat_factory,
+            rag_examples=rag_fn,
+            component_entries=component_entries or None,
+        )
+        raw_files = dict(gen_res.files)
+        gen_failures = dict(gen_res.failures)
+        comp_names = dict(gen_res.component_names)
+    else:
+        gen_res = await generate_tree(
+            doc["root"],
+            chat_factory,
+            rag_examples=rag_fn,
+            component_entries=component_entries or None,
+            visual_context=visual_context,
+            image_dimensions=doc.get("image_dimensions"),
+        )
+        raw_files = dict(gen_res.files)
+        gen_failures = dict(gen_res.failures)
+        comp_names = dict(gen_res.component_names)
 
     syntax_repairs = 0
-    if not gen_res.files or "src/App.jsx" not in gen_res.files:
+    if not raw_files or "src/App.jsx" not in raw_files:
         compiled: Optional[bool] = False
         validation_status = "missing_entrypoint"
-        files = dict(gen_res.files)
+        files = dict(raw_files)
     elif validator is None and not has_babel_parser():
         compiled: Optional[bool] = None
         validation_status = "validator_unavailable"
-        files = dict(gen_res.files)
+        files = dict(raw_files)
     else:
-        repair_fn = make_repair(chat_factory) if (use_loops and not mock_llm) else None
+        repair_fn = (
+            make_repair(chat_factory)
+            if (use_loops and not mock_llm and arm in (1, 2) and chat_factory is not None)
+            else None
+        )
         val_kwargs = {"validator": validator} if validator is not None else {}
-        if use_loops:
-            syntax_out = await run_syntax_loop(dict(gen_res.files), repair=repair_fn, **val_kwargs)
+        if use_loops and arm != 3:
+            syntax_out = await run_syntax_loop(dict(raw_files), repair=repair_fn, **val_kwargs)
         else:
-            syntax_out = await validate_files(dict(gen_res.files), **val_kwargs)
+            syntax_out = await validate_files(dict(raw_files), **val_kwargs)
         compiled = syntax_out.status in COMPILING_STATUSES
         validation_status = syntax_out.status
         files = dict(syntax_out.files)
-        syntax_repairs = int(getattr(syntax_out, "attempts", 0) or 0)
+        syntax_repairs = int(getattr(syntax_out, "repair_rounds", 0) or 0)
 
     if on_stage is not None:
         on_stage(
@@ -222,7 +301,7 @@ async def evaluate_one_uir_async(
                 "compiled": compiled,
                 "validation_status": validation_status,
                 "files_generated": len(files),
-                "generation_failures": len(gen_res.failures),
+                "generation_failures": len(gen_failures),
                 "syntax_repairs": syntax_repairs,
             },
         )
@@ -234,6 +313,7 @@ async def evaluate_one_uir_async(
     clip_score: Optional[float] = None
     dreamsim_score: Optional[float] = None
     composite_score: Optional[float] = None
+    mirror_score: Optional[float] = None
     iterations = 0
     render_error: Optional[str] = None
     screenshot_path: Optional[Path] = None
@@ -270,43 +350,52 @@ async def evaluate_one_uir_async(
                 render_size=rr.viewport or viewport,
                 comparator=comparator,
                 decide=True,
+                rendered_texts=rr.rendered_texts or None,
+                dom_styles=rr.dom_styles or None,
+                visual_context=visual_context,
             )
-            return {
-                "visual_composite": cmp.composite,
-                "visual_metrics": dict(cmp.metrics),
+            state = dict(cmp.to_state())
+            state.update({
                 "visual_matching": cmp.matching,
-            }
-
-        def _eval_candidate_sync(cand_files: Mapping[str, str]) -> Dict[str, Any]:
-            return asyncio.run(_eval_candidate_async(cand_files))
+                "visual_style_discrepancies": [],
+                "visual_text_discrepancies": [
+                    {"text": t, "reason": f"missing OCR text: {t}"}
+                    for t in (cmp.missing_texts or ())
+                ],
+                "render_console_errors": list(rr.console_errors or ()),
+                "render_is_blank_page": bool(getattr(rr, "is_blank_page", False)),
+            })
+            return state
 
         try:
-            if use_loops and not mock_llm:
-                loop_res = await asyncio.to_thread(
-                    run_correction_loop,
+            if use_loops and not mock_llm and arm in (1, 2):
+                corr_fn = make_correction(chat_factory) if chat_factory is not None else None
+                loop_res = await run_correction_loop_async(
                     files,
-                    evaluate=_eval_candidate_sync,
-                    correct=make_correction(chat_factory),
-                    component_names=gen_res.component_names,
+                    evaluate=_eval_candidate_async,
+                    correct=corr_fn,
+                    component_names=comp_names,
                     ui_tree=doc,
+                    visual_context=visual_context,
                 )
                 files = dict(loop_res.files)
                 iterations = len(loop_res.history)
-                for idx, entry in enumerate(loop_res.history, start=1):
-                    m = entry.get("metrics", {}) if isinstance(entry, dict) else {}
+                for entry in loop_res.history:
+                    m = dict(getattr(entry, "metrics", None) or {})
                     render_history.append({
-                        "iteration": idx,
+                        "iteration": entry.index,
                         "ssim": m.get("ssim"),
                         "cw_ssim": m.get("cw_ssim"),
                         "clip": m.get("clip"),
-                        "composite": entry.get("composite") if isinstance(entry, dict) else None,
+                        "composite": entry.score,
+                        "mirror_score": entry.mirror_score,
                     })
                 final_state = await _eval_candidate_async(files)
             else:
                 final_state = await _eval_candidate_async(files)
                 iterations = 1
 
-            metrics = final_state["visual_metrics"]
+            metrics = final_state.get("visual_metrics") or {}
             ssim_score = metrics.get("ssim")
             cw_ssim_score = metrics.get("cw_ssim")
             element_match_score = metrics.get("elements")
@@ -314,6 +403,7 @@ async def evaluate_one_uir_async(
             clip_score = metrics.get("clip")
             dreamsim_score = metrics.get("dreamsim")
             composite_score = final_state.get("visual_composite")
+            mirror_score = final_state.get("mirror_score")
             if not render_history:
                 render_history.append({
                     "iteration": 1,
@@ -321,6 +411,7 @@ async def evaluate_one_uir_async(
                     "cw_ssim": cw_ssim_score,
                     "clip": clip_score,
                     "composite": composite_score,
+                    "mirror_score": mirror_score,
                 })
         except Exception as exc:
             render_error = f"{type(exc).__name__}: {exc}"
@@ -337,6 +428,7 @@ async def evaluate_one_uir_async(
                 "cw_ssim": cw_ssim_score,
                 "clip": clip_score,
                 "composite": composite_score,
+                "mirror_score": mirror_score,
                 "history": render_history,
             },
         )
@@ -365,11 +457,13 @@ async def evaluate_one_uir_async(
     elapsed_s = round(time.perf_counter() - started, 4)
     return {
         "sample": uir_path.name,
+        "arm": arm,
         "compiled": compiled,
         "validation_status": validation_status,
+        "syntax_repairs": syntax_repairs,
         "files_generated": len(files),
-        "generation_failures": len(gen_res.failures),
-        "generation_errors": dict(gen_res.failures),
+        "generation_failures": len(gen_failures),
+        "generation_errors": dict(gen_failures),
         "ssim": ssim_score,
         "cw_ssim": cw_ssim_score,
         "element_match": element_match_score,
@@ -377,7 +471,9 @@ async def evaluate_one_uir_async(
         "clip": clip_score,
         "dreamsim": dreamsim_score,
         "composite": composite_score,
+        "mirror_score": mirror_score,
         "iterations": iterations,
+        "render_history": render_history,
         "latency_s": elapsed_s,
         "render_error": render_error,
     }

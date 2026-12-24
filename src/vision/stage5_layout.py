@@ -75,8 +75,16 @@ def classify_direction(
         return "column"
 
     y_bands, x_bands = _grid_bands(children, band_tolerance=band_tolerance)
-    if len(y_bands) >= 2 and len(x_bands) >= 2 and len(y_bands) * len(x_bands) == n:
-        return "grid"
+    if len(y_bands) >= 2 and len(x_bands) >= 2:
+        total_cells = len(y_bands) * len(x_bands)
+        min_for_incomplete_last = (len(y_bands) - 1) * len(x_bands) + 1
+        y_bands_sorted = sorted(
+            y_bands,
+            key=lambda idxs: float(np.mean([children[i].y for i in idxs])),
+        )
+        full_prefix_rows = all(len(band) >= 2 for band in y_bands_sorted[:-1])
+        if full_prefix_rows and min_for_incomplete_last <= n <= total_cells:
+            return "grid"
 
     return "row" if cv_y <= cv_x else "column"
 
@@ -187,6 +195,8 @@ def classify_justify(
     tol = edge_tol_ratio * p_extent
 
     if lead <= tol and trail <= tol:
+        if direction == "column":
+            return "start"
         return "between"
     if abs(lead - trail) <= tol and lead > tol:
         return "center"
@@ -238,7 +248,21 @@ def annotate_layout(root: UIRNode) -> UIRNode:
         else:
             node.direction = "none"
             node.gap = "none"
-            node.align = "start"
             node.justify = "start"
+            if len(node.children) == 1 and node.bounds.w > 0:
+                child = node.children[0]
+                rel_left = max(0.0, child.bounds.x - node.bounds.x)
+                rel_right = max(
+                    0.0,
+                    (node.bounds.x + node.bounds.w) - (child.bounds.x + child.bounds.w),
+                )
+                if abs(rel_left - rel_right) <= max(4.0, 0.10 * node.bounds.w) and rel_left > 0.05 * node.bounds.w:
+                    node.align = "center"
+                elif rel_right < rel_left and rel_right <= 0.15 * node.bounds.w and rel_left > 0.15 * node.bounds.w:
+                    node.align = "end"
+                else:
+                    node.align = "start"
+            else:
+                node.align = "start"
         stack.extend(node.children)
     return root

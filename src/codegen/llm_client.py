@@ -5,8 +5,9 @@ Every agent in Pipeline 2 talks to a model through :class:`LLMRouter`, never thr
 hard-coded URL or model name. Both supported backends implement the same
 ``POST {base_url}/chat/completions`` contract, so the transport is identical:
 
-* ``--profile laptop``    -> Ollama          (``http://localhost:11434/v1``)
-* ``--profile benchmark`` -> vLLM            (``http://localhost:8000/v1``)
+* ``--profile laptop``    -> Google Gemini API (``GEMINI_API_KEY`` required)
+* ``--profile gemini``    -> Google Gemini API (alias for ``laptop``)
+* ``--profile benchmark`` -> vLLM              (``http://localhost:8000/v1``)
 
 Two invariants are enforced here, not left to reviewers:
 
@@ -37,8 +38,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from typing import Callable, Mapping, Optional, Sequence, Tuple
 
-from configs.profiles import (AGENT_ROLES, ModelRoute, ServingProfile, available_profiles,
-                              get_profile, structured_field, timeout_seconds)
+from configs.profiles import (AGENT_ROLES, DEFAULT_API_KEY, ModelRoute, ServingProfile,
+                              available_profiles, get_profile, structured_field, timeout_seconds)
 
 # transport(url, body_bytes, headers, timeout_s) -> (status_code, body_bytes)
 Transport = Callable[[str, bytes, Mapping[str, str], float], Tuple[int, bytes]]
@@ -88,9 +89,9 @@ def _urllib_transport(url: str, body: bytes, headers: Mapping[str, str], timeout
         return e.code, e.read()
     except urllib.error.URLError as e:
         raise LLMUnreachable(
-            f"cannot reach {url} ({e.reason}). Start the server for this profile first:\n"
-            f"  laptop    : ollama serve && ollama pull qwen2.5-coder:3b\n"
-            f"  benchmark : vllm serve Qwen/Qwen2.5-Coder-7B-Instruct-AWQ --port 8000"
+            f"cannot reach {url} ({e.reason}). Verify network/server availability for this profile:\n"
+            f"  laptop/gemini : set GEMINI_API_KEY for https://generativelanguage.googleapis.com/v1beta/openai\n"
+            f"  benchmark     : vllm serve Qwen/Qwen2.5-Coder-7B-Instruct-AWQ --port 8000"
         ) from None
     except TimeoutError:
         raise LLMTimeout(
@@ -125,6 +126,25 @@ def _parse_context_limit_error(body_text: str) -> Optional[Tuple[int, int]]:
     if m:
         return int(m.group(2)), int(m.group(1))
     return None
+
+
+_CODEGEN_ROLES = frozenset({"codegen_shell", "codegen_leaf", "repair", "targeted_correction"})
+_MIN_CODEGEN_MAX_TOKENS = 768
+
+
+def _trim_last_user_message(messages: list, drop_chars: int) -> bool:
+    """Trim the last user message by roughly `drop_chars` while keeping it non-empty."""
+    for idx in range(len(messages) - 1, -1, -1):
+        if messages[idx].get("role") == "user":
+            content = str(messages[idx].get("content") or "")
+            if len(content) <= 256:
+                return False
+            new_len = max(256, len(content) - max(256, drop_chars))
+            if new_len >= len(content):
+                return False
+            messages[idx] = {**messages[idx], "content": content[:new_len].rstrip() + "\n// ... prompt trimmed"}
+            return True
+    return False
 
 
 class LLMRouter:
@@ -188,6 +208,11 @@ class LLMRouter:
                        json_schema: Optional[Mapping] = None, max_tokens: Optional[int] = None,
                        temperature: Optional[float] = None) -> LLMResponse:
         route = self.route(role)
+        if self.profile.provider == "gemini" and (not route.api_key or route.api_key == DEFAULT_API_KEY):
+            raise LLMError(
+                f"profile {self.profile.name!r} requires a Google Gemini API key. "
+                "Set GEMINI_API_KEY (or MIRROR_UI_LLM_API_KEY), or use --profile benchmark on an A100 40 GB / 80 GB GPU."
+            )
         payload = self.build_payload(role, messages, json_schema=json_schema,
                                      max_tokens=max_tokens, temperature=temperature)
         body = json.dumps(payload).encode("utf-8")
@@ -214,8 +239,23 @@ class LLMRouter:
                     parsed = _parse_context_limit_error(full_text)
                     if parsed is not None:
                         max_context, prompt_tokens = parsed
-                        if max_context - prompt_tokens >= 256:
-                            safe_max_tokens = max(256, max_context - prompt_tokens - 64)
+                        headroom = max_context - prompt_tokens - 64
+                        if role in _CODEGEN_ROLES:
+                            if headroom >= _MIN_CODEGEN_MAX_TOKENS:
+                                payload["max_tokens"] = max(_MIN_CODEGEN_MAX_TOKENS, min(payload["max_tokens"], headroom))
+                                body = json.dumps(payload).encode("utf-8")
+                                context_retried = True
+                                continue
+                            # Do not shrink max_tokens below 768 for codegen/repair roles;
+                            # trim the last user message instead to recover headroom.
+                            needed_tokens = _MIN_CODEGEN_MAX_TOKENS - max(0, headroom)
+                            if _trim_last_user_message(payload["messages"], needed_tokens * 4):
+                                payload["max_tokens"] = max(_MIN_CODEGEN_MAX_TOKENS, min(payload["max_tokens"], max_context - 64))
+                                body = json.dumps(payload).encode("utf-8")
+                                context_retried = True
+                                continue
+                        elif max_context - prompt_tokens >= 256:
+                            safe_max_tokens = max(256, headroom)
                             payload["max_tokens"] = safe_max_tokens
                             body = json.dumps(payload).encode("utf-8")
                             context_retried = True
@@ -273,9 +313,19 @@ def chat_for(router: "LLMRouter", role: str, **complete_kwargs) -> Callable:
     return chat
 
 
+def chat_response_for(router: "LLMRouter", role: str, **complete_kwargs) -> Callable:
+    """Async chat callable returning the full :class:`LLMResponse` (`text`, `finish_reason`, `usage`)."""
+    async def chat(messages: Sequence[Mapping[str, str]]) -> LLMResponse:
+        return await router.complete(role, messages, **complete_kwargs)
+
+    return chat
+
+
 def _main(argv: Optional[Sequence[str]] = None) -> int:
     import argparse
+    from src.common.env import load_repo_dotenv
 
+    load_repo_dotenv()
     ap = argparse.ArgumentParser(description="Profile routing smoke test (ISSUE-032).")
     ap.add_argument("--profile", choices=available_profiles(), default=None,
                     help="laptop (default) or benchmark; falls back to MIRROR_UI_PROFILE")

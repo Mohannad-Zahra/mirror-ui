@@ -10,17 +10,26 @@ import os
 import json
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Optional, Tuple
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
-from configs.config import DEFAULT_MODEL_NAME, PDF_DPI, STAGE2A_REMOTE_ENABLED
+from configs.config import (
+    CV_REFINE_ENABLED,
+    DEFAULT_MODEL_NAME,
+    PDF_DPI,
+    STAGE2A_REMOTE_ENABLED,
+)
 from src.vision.stage1_preprocessing import load_pdf_as_image, preprocess_image
+from src.vision.remote_vlm import resolve_remote_vlm_url
 from src.vision.stage2a_vlm import infer_elements, Qwen2VLInference, ScreenVLMInference
+from src.vision.stage2a_cv_refine import refine_stage2a_result
 from src.vision.stage2b_ocr import extract_text_regions
 from src.vision.stage3_fusion import orphans_to_text_blocks, run_stage3
-from src.vision.stage4_containment import build_containment_tree
+from src.vision.stage4_containment import build_containment_tree, group_horizontal_bands
 from src.vision.stage5_layout import annotate_layout
 from src.vision.stage6_patterns import detect_patterns
-from src.vision.stage7_serialize import serialize_uir
+from src.vision.stage7_serialize import scale_uir_tree, serialize_uir
+from src.vision.visual_attributes import extract_visual_attributes
 from src.common.types import Stage1Result, Stage2AResult, TextRegion
 
 
@@ -105,6 +114,7 @@ def run_pipeline(
     ocr_engine: Optional[Any] = None,
     on_stage: Optional[Callable[[str, Dict[str, Any]], None]] = None,
     modality_override: Optional[str] = None,
+    cv_refine: Optional[bool] = None,
 ) -> Dict[str, Any]:
     """
     Runs the vision pipeline: Stage 1, then Stage 2A (VLM) and Stage 2B (OCR) in parallel.
@@ -120,6 +130,8 @@ def run_pipeline(
         ocr_engine: Optional pre-built OCR engine (mainly for tests).
         on_stage: Optional callback ``(stage_name, payload)`` invoked after Stage 1, Stage 2A/2B, and Stages 3-7.
         modality_override: Optional forced modality (``"screenshot"``, ``"wireframe"``, or ``"sketch"``).
+        cv_refine: Opt-in. Recover / snap / relabel the VLM boxes with flat-colour region evidence
+            (``stage2a_cv_refine``). Off by default so published Stage 2A numbers are unchanged.
 
     Returns:
         Dictionary containing metadata, the Stage 1 result, the Stage 2A element list
@@ -154,7 +166,9 @@ def run_pipeline(
 
     print(f"\n=== [Stage 2A] VLM element inference ({model_name}) + [Stage 2B] OCR, in parallel ===")
     if vlm_engine is None:
-        if STAGE2A_REMOTE_ENABLED:
+        if resolve_remote_vlm_url():
+            vlm_engine = ScreenVLMInference(use_remote=True)
+        elif STAGE2A_REMOTE_ENABLED:
             vlm_engine = Qwen2VLInference(use_remote=True)
         elif "screenvlm" in model_name.lower():
             if stage1_res.input_type in ("wireframe", "sketch"):
@@ -193,6 +207,26 @@ def run_pipeline(
     # Optional debug visualization
     base_name = os.path.splitext(os.path.basename(input_file_path))[0]
     debug_path: Optional[str] = None
+    raw_debug_path: Optional[str] = None
+    cv_report: Optional[Dict[str, Any]] = None
+    effective_cv_refine = (
+        cv_refine
+        if cv_refine is not None
+        else (CV_REFINE_ENABLED and stage1_res.input_type in ("screenshot", "sketch"))
+    )
+    if effective_cv_refine and stage2_res.status == "success":
+        if save_debug_image:
+            # Keep what the VLM alone said so the before/after is inspectable.
+            raw_debug_path = os.path.join(output_dir, f"{base_name}_debug_overlay_vlm.png")
+            draw_debug_overlay(stage1_res.normalized_image_path, stage2_res, raw_debug_path)
+        stage2_res, refine_report = refine_stage2a_result(
+            stage2_res, image_path, ocr_regions=ocr_regions
+        )
+        cv_report = refine_report.to_dict()
+        print(
+            f"  [2A-CV] regions={refine_report.regions_proposed} added={refine_report.added} "
+            f"relabeled={refine_report.relabeled} snapped={refine_report.snapped}"
+        )
     if save_debug_image and stage2_res.status == "success":
         debug_path = os.path.join(output_dir, f"{base_name}_debug_overlay.png")
         draw_debug_overlay(stage1_res.normalized_image_path, stage2_res, debug_path)
@@ -206,29 +240,40 @@ def run_pipeline(
                 "ocr_status": stage2b_dict["status"],
                 "ocr_region_count": stage2b_dict["region_count"],
                 "debug_overlay_path": debug_path,
+                "raw_overlay_path": raw_debug_path,
+                "cv_refine": cv_report,
             },
         )
 
-    # Stages 3-7: Spatial fusion -> Containment -> Layout -> Patterns -> Serialize UIR
-    enriched, orphans = run_stage3(stage2_res, ocr_regions)
+    # Stages 3-7: Spatial fusion -> Containment -> Banding -> Layout -> Patterns -> Visual attrs -> Serialize UIR
+    enriched, orphans = run_stage3(stage2_res, ocr_regions, image_size=stage1_res.normalized_size)
     orphan_blocks = orphans_to_text_blocks(orphans, taken_ids=[e.id for e in enriched])
     uir_root = build_containment_tree([*enriched, *orphan_blocks], stage1_res.normalized_size)
+    uir_root = group_horizontal_bands(uir_root)
     annotate_layout(uir_root)
     detect_patterns(uir_root)
 
     uir_dir = os.path.join(output_dir, base_name)
-    original_img = None
-    if save_debug_image:
-        if input_file_path.lower().endswith(".pdf"):
-            original_img = load_pdf_as_image(input_file_path, dpi=PDF_DPI)
-        else:
-            original_img = ImageOps.exif_transpose(Image.open(input_file_path)).convert("RGB")
+    os.makedirs(uir_dir, exist_ok=True)
+    if input_file_path.lower().endswith(".pdf"):
+        original_img = load_pdf_as_image(input_file_path, dpi=PDF_DPI)
+    else:
+        original_img = ImageOps.exif_transpose(Image.open(input_file_path)).convert("RGB")
+
+    scaled_root = scale_uir_tree(uir_root, stage1_res)
+    orig_rgb = np.asarray(original_img, dtype=np.uint8)
+    visual_context = extract_visual_attributes(orig_rgb, scaled_root)
+    visual_context_path = os.path.join(uir_dir, "visual_context.json")
+    with open(visual_context_path, "w", encoding="utf-8") as f:
+        json.dump(visual_context, f, indent=2, ensure_ascii=False)
+
     uir_path, validation_report = serialize_uir(
-        uir_root,
+        scaled_root,
         stage1_res,
         output_dir=uir_dir,
         save_debug_image=save_debug_image,
         original_image=original_img,
+        pre_scaled=True,
     )
 
     if on_stage is not None:
@@ -236,8 +281,9 @@ def run_pipeline(
             "stages3_7",
             {
                 "uir_path": uir_path,
+                "visual_context_path": visual_context_path,
                 "schema_valid": len(validation_report.hard_errors) == 0,
-                "elements_count": len(uir_root.children),
+                "elements_count": len(scaled_root.children),
             },
         )
 
@@ -247,8 +293,9 @@ def run_pipeline(
         "stage1_preprocessing": stage1_res.to_dict(),
         "stage2a_vlm_elements": stage2_res.to_dict(),
         "stage2b_ocr_text_regions": stage2b_dict,
-        "uir_tree": uir_root.to_dict(),
+        "uir_tree": scaled_root.to_dict(),
         "uir_path": uir_path,
+        "visual_context_path": visual_context_path,
         "validation_report": validation_report.to_dict(),
     }
 

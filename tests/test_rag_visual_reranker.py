@@ -218,3 +218,45 @@ def test_rag_visual_ablation_mock_llm():
     md = format_ablation_markdown(report)
     assert "RAG Conditional Visual Re-Ranker Ablation" in md
     assert "Compilation Pass Rate (CPR)" in md
+
+
+def test_wrap_all_corpus_patterns_single_export_and_valid_jsx(tmp_path: Path):
+    import shutil
+    from src.codegen.rag.store import load_corpus
+    from src.codegen.syntax_gate import run_babel_validator
+
+    patterns = load_corpus()
+    assert len(patterns) == 37
+
+    wrapped_paths: List[str] = []
+    for pattern in patterns:
+        pid = pattern["id"]
+        files = wrap_pattern_for_render(pattern["code"], pid)
+        assert "src/App.jsx" in files
+        src = files["src/App.jsx"]
+
+        assert src.count("export default function App") == 1, f"{pid} has wrong App export count"
+        if pid == "comp-radio":
+            assert "const group =" in src
+        elif pid == "comp-switch":
+            assert "const on =" in src
+        elif pid == "comp-tab":
+            assert "const tabs =" in src
+        elif pid == "section-card-grid":
+            assert "function Card(" in src
+        elif pid in ("comp-navbar", "section-header", "section-sidebar-nav"):
+            assert "links:" in src
+        elif pid in ("shell-centered", "shell-landing", "shell-sidebar", "shell-topnav"):
+            assert "function _PreviewApp(" in src
+            for comment in ("{/* Form */}", "{/* Sidebar */}", "{/* Content */}", "{/* Header */}", "{/* Footer */}"):
+                assert comment not in src
+
+        out_file = tmp_path / f"{pid}.jsx"
+        out_file.write_text(src, encoding="utf-8")
+        wrapped_paths.append(str(out_file))
+
+    babel_parser = Path(__file__).resolve().parents[1] / "tools" / "node_modules" / "@babel" / "parser"
+    if shutil.which("node") and babel_parser.exists():
+        results = asyncio.run(run_babel_validator(wrapped_paths))
+        errors = {p: errs for p, errs in results.items() if errs}
+        assert not errors, f"Babel syntax errors in wrapped corpus patterns: {errors}"

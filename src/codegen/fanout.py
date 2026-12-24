@@ -50,6 +50,8 @@ from typing import Any, Awaitable, Callable, Dict, Iterable, List, Optional, Seq
 from src.observability.tracing import stage_span
 
 from src.codegen.codegen_agent import generate_jsx_async, role_for
+from src.codegen.import_gate import parse_imports
+from src.codegen.layout_compiler import compile_single_node_jsx, compute_node_geometry
 from src.codegen.uir_tagging import log_missing_ids, tag_coverage, tag_root_elements
 
 log = logging.getLogger(__name__)
@@ -71,7 +73,11 @@ APP_FILE = "src/App.jsx"
 ROOT_COMPONENT_NAME = "App"
 COMPONENTS_DIR = "src/components"
 
-_IMPORT_LINE = re.compile(r"^\s*import\s+(\w+)\s+from\s+[\"']([^\"']+)[\"'];?\s*$", re.M)
+# Handles default, named, multi-line, and relative (`./` or `../`) imports.
+_IMPORT_LINE = re.compile(
+    r"^[ \t]*import\s+(?:(?P<clause>[^'\";]+?)\s+from\s+)?[\"'](?P<spec>[^\"'\n]+)[\"'][ \t]*;?[ \t]*$",
+    re.M,
+)
 _EXPORT_DEFAULT = re.compile(r"^\s*export\s+default\s+", re.M)
 # A *bare* default export (`export default App;`) refers to an identifier that must exist in the
 # file. `export default function App() {}` is a declaration and is never touched.
@@ -224,6 +230,10 @@ def prompt_node(node: Dict[str, Any], planned: Dict[str, PlannedNode]) -> Dict[s
                 shallow["component"] = child["component"]
             if child.get("text"):
                 shallow["text"] = child["text"]
+            if child.get("bounds"):
+                shallow["bounds"] = child["bounds"]
+            if child.get("style_hints"):
+                shallow["style_hints"] = child["style_hints"]
             kids.append(shallow)
         else:
             kids.append(child)  # inlined: the shell writes it
@@ -312,6 +322,46 @@ def ensure_default_export(code: str, name: str) -> Tuple[str, Optional[str]]:
     return code, None
 
 
+def strip_local_declaration(code: str, name: str) -> Tuple[str, bool]:
+    """Remove top-level `const|let|var|function <name>` declarations, balanced over () {} [].
+
+    Only column-0 declarations are touched (imports never match), so nested helpers that happen to
+    share the name are left alone.
+    """
+    pattern = re.compile(rf"^(?:const|let|var|function)\s+{re.escape(name)}\b", re.MULTILINE)
+    removed = False
+    while True:
+        m = pattern.search(code)
+        if not m:
+            return code, removed
+        depth, i, quote, seen_open = 0, m.end(), None, False
+        end = len(code)
+        while i < len(code):
+            ch = code[i]
+            if quote:
+                if ch == "\\":
+                    i += 1
+                elif ch == quote:
+                    quote = None
+            elif ch in "\"'`" and depth == 0:
+                quote = ch
+            elif ch in "([{":
+                depth += 1
+                seen_open = True
+            elif ch in ")]}":
+                depth -= 1
+            elif depth <= 0 and seen_open and ch == ";":
+                end = i + 1
+                break
+            elif depth <= 0 and seen_open and ch == "\n":
+                # no semicolon: a complete statement ends at the first newline back at depth 0
+                end = i
+                break
+            i += 1
+        code = code[:m.start()] + code[end:].lstrip("\r\n")
+        removed = True
+
+
 class FileAssemblyTool:
     """Fan-in: merge the children's generated code into the parent's file.
 
@@ -352,22 +402,48 @@ class FileAssemblyTool:
             expected_specs[name] = spec
 
         def _rewrite_import(match: re.Match[str]) -> str:
-            name, spec = match.group(1), match.group(2)
-            if not spec.startswith("./"):
+            clause = (match.group("clause") or "").strip()
+            spec = match.group("spec").strip()
+            if not spec.startswith("."):
                 return match.group(0)
-            if name in expected_specs:
-                target_spec = expected_specs[name]
+            # Extract default identifier when present (for single-component imports).
+            default_name = clause.split(",", 1)[0].strip() if clause and not clause.startswith(("{", "*")) else ""
+            if default_name in expected_specs:
+                target_spec = expected_specs[default_name]
                 if spec != target_spec:
-                    warnings.append(f"rewrote import `{name}` from `{spec}` to `{target_spec}`")
-                return f'import {name} from "{target_spec}";'
-            if name in failed_names:
-                warnings.append(f"replaced failed child import `{name}` with no-op stub")
-                return f"const {name} = () => null; // fallback for failed child"
+                    warnings.append(f"rewrote import `{default_name}` from `{spec}` to `{target_spec}`")
+                return f'import {default_name} from "{target_spec}";'
+            if default_name in failed_names:
+                warnings.append(f"replaced failed child import `{default_name}` with no-op stub")
+                return f"const {default_name} = () => null; // fallback for failed child"
             return match.group(0)
 
         assembled = _IMPORT_LINE.sub(_rewrite_import, assembled)
 
-        present = {name for name, _ in _IMPORT_LINE.findall(assembled)}
+        # The shell sometimes re-declares a child inline (`const Header = ...`) instead of using the
+        # generated file. Once the child is imported, that second declaration is a Babel error
+        # (`Identifier 'Header' has already been declared`), so the imported file wins.
+        for name in expected_specs:
+            assembled, removed = strip_local_declaration(assembled, name)
+            if removed:
+                warnings.append(f"removed inline duplicate declaration of imported component `{name}`")
+
+        present: set[str] = set()
+        for ref in parse_imports(assembled):
+            present.update(ref.locals)
+
+        # Inject a safe no-op stub for any failed child that the parent JSX actually references
+        # (and didn't already get stubbed by `_rewrite_import`), preventing ReferenceError at runtime.
+        fallback_stubs = [
+            f"const {name} = () => null; // fallback for failed child"
+            for name in sorted(failed_names)
+            if name not in present and self._references(assembled, name)
+            and not _is_declared(assembled, name)
+        ]
+        if fallback_stubs:
+            assembled = self._insert_imports(assembled, fallback_stubs)
+            warnings.append(f"injected fallback stub(s) for failed child(ren): {sorted(failed_names)}")
+
         imports = [
             f'import {name} from "{spec}";'
             for name, spec in expected_specs.items()
@@ -460,6 +536,8 @@ async def generate_tree(root: Dict[str, Any], chat_for_role: ChatForRole, *,
                         max_depth: Optional[int] = None,
                         strict: bool = False,
                         state: Optional[Dict[str, Any]] = None,
+                        visual_context: Optional[Dict[str, Any]] = None,
+                        image_dimensions: Optional[Dict[str, Any]] = None,
                         on_event: Optional[Callable[[str, Dict[str, Any]], None]] = None) -> GenerationResult:
     """Generate a whole page from its UIR root, one wave at a time, siblings in parallel.
 
@@ -472,6 +550,8 @@ async def generate_tree(root: Dict[str, Any], chat_for_role: ChatForRole, *,
                    page instead of 8, for markup the parent could write in three lines.
     max_depth:     stop splitting below this UIR depth; deeper nodes are inlined by their parent.
     strict:        raise on the first failing node instead of recording a placeholder.
+    visual_context: optional output from `extract_visual_attributes`.
+    image_dimensions: optional `{"width": w, "height": h}` for geometry projection.
     on_event:      called as `on_event("node_start"|"node_done"|"node_failed"|"wave_done", payload)`.
     """
     # ISSUE-044: `CodeGenAgent` in the issue's vocabulary is `CodeGenFanOutAgent` here; the span is
@@ -481,18 +561,22 @@ async def generate_tree(root: Dict[str, Any], chat_for_role: ChatForRole, *,
         return await _generate_tree(
             root, chat_for_role, rag_examples=rag_examples, component_entries=component_entries,
             max_concurrency=max_concurrency, split_leaves=split_leaves, max_depth=max_depth,
-            strict=strict, state=state, on_event=on_event)
+            strict=strict, state=state, visual_context=visual_context,
+            image_dimensions=image_dimensions, on_event=on_event)
 
 
 async def _generate_tree(root: Dict[str, Any], chat_for_role: ChatForRole, *,
                          rag_examples, component_entries, max_concurrency, split_leaves,
-                         max_depth, strict, state, on_event) -> GenerationResult:
+                         max_depth, strict, state, visual_context, image_dimensions,
+                         on_event) -> GenerationResult:
     limit = max_concurrency if max_concurrency is not None else default_max_concurrency()
     if limit < 1:
         raise ValueError("max_concurrency must be >= 1")
     semaphore = asyncio.Semaphore(limit)
 
     root = copy.deepcopy(root)  # never write into the caller's UIR (names are stored on nodes)
+    geom_input = {"root": root, "image_dimensions": image_dimensions} if image_dimensions else root
+    geometry = compute_node_geometry(geom_input)
     result = GenerationResult()
     entries = component_entries or {}
     root_uid = node_id(root)
@@ -539,7 +623,8 @@ async def _generate_tree(root: Dict[str, Any], chat_for_role: ChatForRole, *,
                 code = await generate_jsx_async(
                     prompt_node(node, planned), chat_for_role(role), parent_code=parent_code,
                     rag_examples=examples, component=entries.get(uid), children=kids,
-                    name=result.component_names[uid])
+                    name=result.component_names[uid],
+                    geometry=geometry, visual_context=visual_context)
             except Exception as exc:  # one bad child must not sink the page
                 result.failures[uid] = f"{type(exc).__name__}: {exc}"
                 emit("node_failed", {"node_id": uid, "error": result.failures[uid]})
@@ -640,7 +725,11 @@ def _collect_files(root: Dict[str, Any], planned: Dict[str, PlannedNode],
 # --- reachability -------------------------------------------------------------
 
 def _imports_of(code: str) -> List[Tuple[str, str]]:
-    return [(name, spec) for name, spec in _IMPORT_LINE.findall(code or "")]
+    out: List[Tuple[str, str]] = []
+    for ref in parse_imports(code or ""):
+        name = ref.default or (ref.named[0][1] if ref.named else "")
+        out.append((name, ref.spec))
+    return out
 
 
 def _resolve_spec(from_file: str, spec: str) -> str:

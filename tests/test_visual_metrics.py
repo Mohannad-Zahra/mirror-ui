@@ -17,7 +17,9 @@ import pytest
 
 from src.codegen.visual_metrics import (DEFAULT_WEIGHTS, ComparisonResult, MatchResult,
                                         NodeDiscrepancy, TorchDeepMetrics, VisualComparator, area,
-                                        box_from_dict, build_deep_metrics, compare_box, cw_ssim,
+                                        box_from_dict, build_deep_metrics, compare_box,
+                                        compute_color_fidelity, compute_mirror_score,
+                                        compute_text_fidelity, cw_ssim,
                                         iou, match_boxes, scale_boxes, ssim)
 
 RNG = np.random.default_rng(7)
@@ -369,3 +371,121 @@ def test_torch_deep_metrics_with_mocked_backends(monkeypatch):
     assert deep.lpips(img_a, img_b) == pytest.approx(0.75)
     assert deep.clip(img_a, img_b) == pytest.approx(1.0)
     assert deep.dreamsim(img_a, img_b) == pytest.approx(0.9)
+
+
+# --- Phase 2: color fidelity, text fidelity, stretch violations, mirror_score -
+
+def test_visual_comparator_deep_false_treated_as_none():
+    comparator = VisualComparator(deep=False)  # type: ignore[arg-type]
+    result = comparator.decide(picture(1), picture(1))
+    assert result.metrics["lpips"] is None
+    assert result.metrics["clip"] is None
+    assert result.metrics["dreamsim"] is None
+    assert comparator.dreamsim_calls == 0
+
+
+def test_compute_color_fidelity_identical_and_mismatched():
+    red = np.zeros((40, 64, 3), dtype=np.uint8)
+    red[..., 0] = 220
+    blue = np.zeros((40, 64, 3), dtype=np.uint8)
+    blue[..., 2] = 220
+
+    same = compute_color_fidelity(red, red.copy())
+    assert same["delta_e_mean"] == pytest.approx(0.0, abs=1e-4)
+    assert same["color_sim"] == pytest.approx(1.0, abs=1e-4)
+    assert same["bg_color_sim"] == pytest.approx(1.0, abs=1e-4)
+    assert same["palette_sim"] == pytest.approx(1.0, abs=1e-4)
+
+    diff = compute_color_fidelity(red, blue)
+    assert diff["delta_e_mean"] > 50.0
+    assert diff["color_sim"] < 0.3
+    assert diff["bg_color_sim"] < 0.3
+    assert diff["palette_sim"] == pytest.approx(0.0)
+
+
+def test_compute_text_fidelity_normalization_and_missing():
+    uir_doc = {
+        "root": {
+            "id": "root",
+            "type": "container",
+            "children": [
+                {"id": "h1", "type": "text_block", "text": "Welcome, Mirror-UI!"},
+                {
+                    "id": "card",
+                    "type": "card",
+                    "child_text_nodes": [{"text": "Starter Plan"}, "Get Started"],
+                },
+            ],
+        }
+    }
+    full = compute_text_fidelity(uir_doc, ["welcome mirror ui", "Starter plan", "get started!"])
+    assert full["text_recall"] == pytest.approx(1.0)
+    assert full["text_precision"] == pytest.approx(1.0)
+    assert full["text_f1"] == pytest.approx(1.0)
+    assert full["missing_texts"] == []
+
+    partial = compute_text_fidelity(uir_doc, ["Welcome Mirror UI", "Extra Footer"])
+    assert 0.0 < partial["text_recall"] < 1.0
+    assert 0.0 < partial["text_f1"] < 1.0
+    assert "Starter Plan" in partial["missing_texts"]
+    assert "Get Started" in partial["missing_texts"]
+
+    empty_both = compute_text_fidelity({"root": {"id": "r"}}, [])
+    assert empty_both["text_f1"] == pytest.approx(1.0)
+    assert empty_both["missing_texts"] == []
+
+
+def test_match_boxes_prefer_ids_and_stretch_violations():
+    reference = {
+        "card_a": (40.0, 100.0, 300.0, 200.0),
+        "card_b": (400.0, 100.0, 300.0, 200.0),
+        "orphan": (800.0, 100.0, 200.0, 200.0),
+    }
+    candidate = {
+        "card_a": (0.0, 100.0, 1200.0, 200.0),  # stretched from 300 (<0.75*1280) to 1200 (>=0.90*1280)
+        "card_b": (400.0, 100.0, 300.0, 200.0),
+        "renamed_orphan": (810.0, 100.0, 200.0, 200.0),  # paired by Hungarian fallback
+    }
+    res = match_boxes(reference, candidate, prefer_ids=True, canvas_size=(1280, 800))
+    assert set(res.pairs.keys()) == {"card_a", "card_b", "orphan"}
+    assert res.missing == ()
+    assert res.extra == ()
+    assert len(res.stretch_violations) == 1
+    assert res.stretch_violations[0]["node_id"] == "card_a"
+    assert res.width_ratio_error is not None and res.width_ratio_error > 0.5
+    assert res.position_error is not None and res.position_error > 0.0
+
+
+def test_mirror_score_renormalization_and_to_state():
+    base_only = {
+        "elements": 0.8,
+        "color_sim": 0.6,
+        "text_f1": 1.0,
+        "ssim": 0.5,
+        "lpips": None,
+        "clip": None,
+    }
+    expected_base = 0.8 * 0.30 + 0.6 * 0.25 + 1.0 * 0.25 + 0.5 * 0.20
+    assert compute_mirror_score(base_only) == pytest.approx(expected_base)
+
+    with_deep = dict(base_only, lpips=0.9, clip=0.7)
+    expected_deep = (expected_base + 0.9 * 0.10 + 0.7 * 0.10) / 1.20
+    assert compute_mirror_score(with_deep) == pytest.approx(expected_deep)
+
+    partial = {"elements": None, "color_sim": 0.8, "text_f1": None, "ssim": 0.4, "lpips": None, "clip": None}
+    expected_partial = (0.8 * 0.25 + 0.4 * 0.20) / (0.25 + 0.20)
+    assert compute_mirror_score(partial) == pytest.approx(expected_partial)
+
+    comparator = VisualComparator()
+    res = comparator.compare(
+        picture(1),
+        picture(1),
+        reference_boxes={"card": (10, 10, 200, 100)},
+        candidate_boxes={"card": (0, 10, 1200, 100)},
+        prefer_ids=True,
+        canvas_size=(1280, 800),
+    )
+    state = res.to_state()
+    assert "mirror_score" in state
+    assert "visual_composite" in state
+    assert len(state["stretch_violations"]) == 1

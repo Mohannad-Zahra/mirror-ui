@@ -54,6 +54,7 @@ def test_pipeline_stages_1_to_6_detects_repeated_cards(monkeypatch, tmp_path):
         vlm_engine=object(),
         save_debug_image=False,
         ocr_engine=_FixtureOCR(fixture["ocr_regions"]),
+        cv_refine=False,
     )
     root = out["uir_tree"]
     assert root["id"] == "root"

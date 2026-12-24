@@ -111,10 +111,11 @@ def test_an_unchanged_file_is_a_failed_attempt():
 def test_a_rewrite_is_rejected_before_it_reaches_the_validator():
     """AC 2: a repair that rewrites the component is not a repair."""
     rewrite = "import React from 'react';\n" + "\n".join(f"// rewritten {i}" for i in range(20)) + "\n"
-    outcome = run(repair_file("a.jsx", BROKEN, ERRORS, FakeChat(rewrite).chat_for_role(REPAIR_ROLE)))
+    outcome = run(repair_file("a.jsx", BROKEN, ERRORS, FakeChat(rewrite).chat_for_role(REPAIR_ROLE),
+                              max_changed_ratio=0.30))
 
     assert outcome.rejected
-    assert outcome.changed_ratio > DEFAULT_MAX_CHANGED_RATIO
+    assert outcome.changed_ratio > 0.30
     assert "rewrote" in outcome.reason
 
 
@@ -152,9 +153,20 @@ def test_appending_a_whole_block_is_not_a_small_repair():
     assert changed_ratio(BROKEN, bloated) > 0.30
 
     outcome = run(repair_file("a.jsx", BROKEN, ERRORS,
-                              FakeChat(bloated).chat_for_role(REPAIR_ROLE)))
+                              FakeChat(bloated).chat_for_role(REPAIR_ROLE),
+                              max_changed_ratio=0.30))
     assert outcome.rejected
     assert "rewrote 12 line(s)" in outcome.reason
+
+
+def test_truncated_repair_response_is_rejected():
+    from src.codegen.llm_client import LLMResponse
+
+    truncated = LLMResponse(role=REPAIR_ROLE, model="m", text=FIXED[:20],
+                            latency_ms=1.0, finish_reason="length")
+    outcome = run(repair_file("a.jsx", BROKEN, ERRORS, FakeChat(truncated).chat_for_role(REPAIR_ROLE)))
+    assert outcome.rejected
+    assert "truncated" in outcome.reason
 
 
 def test_changes_outside_the_error_window_are_rejected_when_enforced():
@@ -221,7 +233,8 @@ def test_make_repair_returns_only_accepted_files():
 def test_make_repair_drops_a_rejected_answer():
     chat = FakeChat("totally different file\n" * 40)
     events = []
-    repair = make_repair(chat.chat_for_role, on_event=lambda e, p: events.append((e, p)))
+    repair = make_repair(chat.chat_for_role, max_changed_ratio=0.30,
+                         on_event=lambda e, p: events.append((e, p)))
     fixed = run(repair({"src/components/Card.jsx": {"code": BROKEN, "errors": ERRORS}}))
     assert fixed == {}
     assert events and events[0][0] == "repair_rejected"
@@ -229,7 +242,9 @@ def test_make_repair_drops_a_rejected_answer():
 
 def test_a_repair_that_never_works_ends_as_syntax_failed():
     """AC 4 of ISSUE-035 seen from this side: attempts exhausted -> syntax_failed."""
-    chat = FakeChat("export default function Nothing(){ return null; }\n")
+    # Preserve most tokens so the repair reaches the validator, which still flags the error.
+    still_broken = BROKEN.replace("p-4", "p-5")
+    chat = FakeChat(still_broken)
     calls = []
 
     async def fake_validator(paths, cwd=None):
@@ -278,7 +293,7 @@ def test_real_babel_rejects_a_rewrite_even_if_it_happens_to_parse():
     """AC 2 end to end: rewriting the whole file is refused, not merged."""
     rewrite = "export default function SomethingElse(){ return <div>completely different</div>; }\n"
     chat = FakeChat(rewrite)
-    repaired = run(make_repair(chat.chat_for_role)(
+    repaired = run(make_repair(chat.chat_for_role, max_changed_ratio=0.30)(
         {"src/components/Card.jsx": {"code": BROKEN, "errors": ERRORS}}))
     assert repaired == {}
 

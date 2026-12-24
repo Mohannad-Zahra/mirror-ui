@@ -139,3 +139,45 @@ def test_run_stage3_integration_3_elements_5_regions():
     assert blocks[0].type == "text_block"
     assert blocks[0].text == "Copyright"
     assert blocks[0].id == "text_0"
+
+
+def test_ocr_prefers_inner_text_block_over_outer_container_even_with_lower_overlap():
+    card = _el("card_0", "card", 0, 0, 260, 120)
+    # Inner text_block covers 88% of the OCR box (outside the 0.05 margin vs card's 1.0)
+    tb = _el("tb_0", "text_block", 24, 24, 88, 28)
+    txt = _tr("Users", 20, 24, 100, 28)
+
+    enriched, orphans = fuse_elements([card, tb], [txt])
+    assert orphans == []
+    assert enriched[0].text is None
+    assert enriched[1].text == "Users"
+
+
+def test_degenerate_full_page_text_block_is_dropped_before_ocr_assignment():
+    full_tb = _el("elem_3", "text_block", 0, 0, 1344, 756)
+    btn_new = _el("btn_new", "button", 1120, 24, 120, 40)
+    search_inp = _el("inp_search", "input", 40, 24, 240, 40)
+
+    regions = [
+        _tr("New", 1140, 32, 60, 24),
+        _tr("Search", 56, 32, 80, 24),
+        _tr("Tasks", 40, 100, 90, 28),
+    ]
+
+    enriched, orphans = fuse_elements(
+        [full_tb, btn_new, search_inp],
+        regions,
+        image_size=(1344, 756),
+    )
+    by_id = {e.id: e for e in enriched}
+    assert "elem_3" not in by_id
+    assert by_id["btn_new"].text == "New"
+    assert by_id["inp_search"].text == "Search"
+    assert [o.text for o in orphans] == ["Tasks"]
+
+    blocks = orphans_to_text_blocks(orphans, taken_ids=list(by_id))
+    assert len(blocks) == 1
+    assert blocks[0].type == "text_block"
+    assert blocks[0].text == "Tasks"
+
+

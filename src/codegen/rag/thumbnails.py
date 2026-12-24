@@ -60,6 +60,9 @@ _PLACEHOLDER_PROPS = """{
   active: true,
   disabled: false,
   options: ["Option A", "Option B", "Option C"],
+  links: ["Home", "Features", "Pricing", "About"],
+  buttonText: "Learn More",
+  onClose: () => {},
   items: [
     { id: "1", label: "Overview", title: "First Item", description: "Item one details", value: "42" },
     { id: "2", label: "Details", title: "Second Item", description: "Item two details", value: "18" },
@@ -94,6 +97,9 @@ const alt = "Preview image";
 const checked = true;
 const active = true;
 const disabled = false;
+const group = "preview-group";
+const on = true;
+const tabs = ["Overview", "Details", "Settings"];
 const options = ["Option A", "Option B", "Option C"];
 const items = [
   { id: "1", label: "Overview", title: "First Item", description: "Item one details", value: "42" },
@@ -109,23 +115,76 @@ const onChange = () => {};
 const onSubmit = (e) => e && e.preventDefault && e.preventDefault();
 const children = <span className="text-sm text-slate-600">Preview content</span>;"""
 
+_PATTERN_PROP_OVERRIDES: Dict[str, str] = {
+    "section-footer": (
+        'columns: ['
+        '{ title: "Product", links: ["Features", "Pricing", "Changelog"] }, '
+        '{ title: "Company", links: ["About", "Blog", "Careers"] }'
+        ']'
+    ),
+    "section-list": 'items: ["First item", "Second item", "Third item"]',
+    "section-table": (
+        'columns: ["Name", "Status", "Role"], '
+        'rows: [["Alex Morgan", "Active", "Admin"], ["Sam Lee", "Pending", "Member"]]'
+    ),
+}
+
+_FALLBACK_CARD_COMPONENT = """function Card({ title = "Card", description = "Preview" }) {
+  return (
+    <div className="rounded-xl border bg-white p-4 shadow-sm">
+      <h3 className="font-semibold text-gray-900">{title}</h3>
+      <p className="mt-1 text-sm text-gray-600">{description}</p>
+    </div>
+  );
+}"""
+
+_SHELL_PLACEHOLDER_COMMENTS = (
+    ("{/* Form */}", '<div className="text-sm text-gray-500">Form preview</div>'),
+    ("{/* Sidebar */}", '<div className="text-sm font-medium text-gray-500">Sidebar</div>'),
+    ("{/* Content */}", '<div className="text-sm text-gray-500">Main content</div>'),
+    ("{/* Header */}", '<div className="text-sm font-semibold text-gray-700">Header</div>'),
+    ("{/* Footer */}", '<div className="text-xs text-gray-500">Footer</div>'),
+)
+
+
+def _apply_shell_placeholders(code: str) -> str:
+    for comment, jsx in _SHELL_PLACEHOLDER_COMMENTS:
+        code = code.replace(comment, jsx)
+    return code
+
+
+def _build_preview_props_decl(pattern_id: str) -> str:
+    override = _PATTERN_PROP_OVERRIDES.get(pattern_id)
+    if override:
+        return f"const _previewProps = {{ ...{_PLACEHOLDER_PROPS}, {override} }};"
+    return f"const _previewProps = {_PLACEHOLDER_PROPS};"
+
+
+def _maybe_inject_card_fallback(comp_name: str, code: str) -> str:
+    if comp_name != "Card" and "<Card" in code:
+        return f"{_FALLBACK_CARD_COMPONENT}\n\n"
+    return ""
+
 
 def wrap_pattern_for_render(pattern_code: str, pattern_id: str) -> Dict[str, str]:
     """Wrap a corpus JSX pattern into a standalone ``src/App.jsx`` file map."""
-    code = pattern_code.strip()
+    code = _apply_shell_placeholders(pattern_code.strip())
     header = "" if _HAS_REACT_IMPORT_RE.search(code) else 'import React from "react";\n\n'
+    props_decl = _build_preview_props_decl(pattern_id)
 
     m_default = _EXPORT_DEFAULT_FN_RE.search(code)
     if m_default:
         comp_name = m_default.group(1)
-        cleaned = _EXPORT_DEFAULT_FN_RE.sub(f"function {comp_name}(", code, count=1)
+        render_name = "_PreviewApp" if comp_name == "App" else comp_name
+        cleaned = _EXPORT_DEFAULT_FN_RE.sub(f"function {render_name}(", code, count=1)
+        fallback_card = _maybe_inject_card_fallback(comp_name, cleaned)
         app_jsx = (
-            f"{header}{cleaned}\n\n"
-            f"const _previewProps = {_PLACEHOLDER_PROPS};\n\n"
+            f"{header}{fallback_card}{cleaned}\n\n"
+            f"{props_decl}\n\n"
             f"export default function App() {{\n"
             f"  return (\n"
             f'    <div className="min-h-screen bg-slate-50 p-6">\n'
-            f"      <{comp_name} {{..._previewProps}} />\n"
+            f"      <{render_name} {{..._previewProps}} />\n"
             f"    </div>\n"
             f"  );\n"
             f"}}\n"
@@ -135,15 +194,19 @@ def wrap_pattern_for_render(pattern_code: str, pattern_id: str) -> Dict[str, str
     m_named = _EXPORT_NAMED_FN_RE.search(code) or _FN_DECL_RE.search(code)
     if m_named:
         comp_name = m_named.group(1)
-        cleaned = _EXPORT_NAMED_FN_RE.sub(f"function {comp_name}(", code, count=1)
+        render_name = "_PreviewApp" if comp_name == "App" else comp_name
+        cleaned = _EXPORT_NAMED_FN_RE.sub(f"function {render_name}(", code, count=1)
+        if render_name != comp_name:
+            cleaned = _FN_DECL_RE.sub(f"function {render_name}(", cleaned, count=1)
         cleaned = _EXPORT_DEFAULT_CONST_RE.sub("", cleaned)
+        fallback_card = _maybe_inject_card_fallback(comp_name, cleaned)
         app_jsx = (
-            f"{header}{cleaned}\n\n"
-            f"const _previewProps = {_PLACEHOLDER_PROPS};\n\n"
+            f"{header}{fallback_card}{cleaned}\n\n"
+            f"{props_decl}\n\n"
             f"export default function App() {{\n"
             f"  return (\n"
             f'    <div className="min-h-screen bg-slate-50 p-6">\n'
-            f"      <{comp_name} {{..._previewProps}} />\n"
+            f"      <{render_name} {{..._previewProps}} />\n"
             f"    </div>\n"
             f"  );\n"
             f"}}\n"
